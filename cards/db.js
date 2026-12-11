@@ -10,7 +10,7 @@ export const card = {
     },
     fullhand: {
         rare: 8, class: '', type: 1, target: '',
-        act: [["draw", 2], ["conjure", "*", 1]] //draw 2 cards and conjure a random card
+        act: [["draw", 2], ["conjure", "*"]] //draw 2 cards and conjure a random card
     },
     meteorite: {
         rare: 8, class: 'elem', type: 1, target: 'troop:o',
@@ -22,23 +22,44 @@ export const card = {
     },
 
     // TROOPS
+    winnie: {
+        cost: 1, rare: 0, class: 'human', type: 0,
+        atk: 1, spd: 1, hp: 1, eq: 0, core: '', attr: [],
+        power: [["tf", "this", "*"]] //transform this troop into a random troop
+    },
     cheerleader: {
-        cost: 1, rare: 0, class: 'dancing', type: 0,
+        cost: 1, rare: 0, class: 'dancing human', type: 0,
         atk: 1, spd: 2, hp: 2, eq: 1, core: '', attr: [],
-        event: { play: [["draw"]] }, //when played: draw a card
+        event: { fast: [["buff", "this", 0, 0, 1]], slow: [["buff", "this", 0, 2, 0]] }, //when faster: +1hp; when slower: +2spd
         power: [["conjure", "class:dancing", 3]] //conjure 3 cards with the dancing class
     },
     clinstructor: {
-        cost: 2, rare: 0, class: 'dancing pro', type: 0,
-        atk: 0, spd: 4, hp: 4, eq: 2, core: '', attr: ["armor 1"],
-        event: { play: [["conjure", "class:dancing"], ["buff", "class:dancing:sa", 1, 1, 1]] }, //when played: conjure a dancing card. all your dancing cards in play and in hand get +1 atk, +1 spd and +1 hp
+        cost: 4, rare: 0, class: 'dancing pro human', type: 0,
+        atk: 0, spd: 5, hp: 4, eq: 2, core: '', attr: ["armor 1"],
+        event: { play: [["buff", "class:dancing:sa", 1, 1, 1]], fast: [["buff", "this", 2, -2]] }, //when played: all your dancing cards get +1atk +1spd +1hp; when faster: +2atk -1spd
         power: [["alter", ["conjure", "class:dancing"], ["buff", "?", 2, 2, 2]]] //conjure a dancing card, it gets +2 atk, +2 spd and +2 hp
+    },
+    earthbender: {
+        cost: 3, rare: 2, class: 'elem monster', type: 0,
+        atk: 2, spd: 4, hp: 3, eq: 1, core: '', attr: ["armor 2"],
+        event: { destroy: [["heal", "this", 2]], fast: [["buff", "this", 0, -2, 1], ["buff", "target", -1, 0, 0]] }, //when destroys: heal 2 to self; when faster: -2spd +1hp, opponent's troop gets -1atk
+        powerup: [["heal", "*:s", 3], ["heal", "crystal:s", 3]] //heal 3 to all your troops and your crystal
+    },
+    sharpstub: {
+        cost: 5, rare: 2, class: 'magic monster', type: 0,
+        atk: 4, spd: 0, hp: 7, eq: 2, core: '', attr: ["pierce"],
+        event: { damage: [["buff", "target", 0, -2, -1]], fast: [["buff", "this", 1, -2, 1]], death: [["attribute", "random:sa", "armor 1", "add"]] },
+        powerup: [["dmg", "*:o", 2]] //deal 2 damage to every opponent's troop
     },
 
     // TRICKS
     drawer: {
-        cost: 2, rare: 0, class: 'pro', type: 1,
+        cost: 2, rare: 0, class: 'pro', type: 1, target: '',
         act: [["draw", 3]] //draw 3 cards
+    },
+    radiocandy: {
+        cost: 2, rare: 1, class: 'monster food', type: 1, target: 'troop:s',
+        act: [["buff", "target", 2, 2, 3]]
     }
 
     // CORE EQUIPMENT
