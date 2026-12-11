@@ -1,0 +1,9 @@
+export const loc = {
+    play: { name: "When Played" },
+    death: { name: "When Destroyed" },
+    destroy: { name: "When This Destroys a Troop" },
+    hurt: { name: "When Hurt" },
+    damage: { name: "When This Deals Damage" },
+    fast: { name: "When Overcoming", desc: "This event occurs when, while attacking, this has a greater speed than the attacked troop." },
+    slow: { name: "When Overcame", desc: "This event occurs when, while attacking, this has a lesser speed than the attacked troop." }
+};
