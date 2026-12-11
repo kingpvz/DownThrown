@@ -6,6 +6,8 @@
 
 import { START_HP, MAX_HAND } from "./rules.js";
 import { makeInstance, drawCard, addToHand, retire, floor0, log } from "./state.js";
+import { dealDamage } from "./damage.js";
+import { carrier, setAttr, attrWouldChange } from "./attributes.js";
 
 export const PREV = "?";
 
@@ -135,13 +137,22 @@ const EFFECTS = {
         return troops;
     },
 
-    // ["dmg", target, amount]: a troop or a crystal
+    // ["dmg", target, amount]: a troop or a crystal. Attributes (armor...) are applied by dealDamage;
+    // the card dealing it (ctx.self) is the source, so its own attributes count.
     dmg(state, ctx, target, amount) {
         const targets = resolveTargets(state, target, ctx);
         for (const t of targets) {
-            if (t.crystal !== undefined) state.players[t.crystal].hp = floor0(state.players[t.crystal].hp - amount);
-            else if (t.type === 0) t.hp = floor0(t.hp - amount);
+            if (t.crystal !== undefined || t.type === 0) dealDamage(state, t, amount, ctx.self);
         }
+        return targets;
+    },
+
+    // ["attribute", target, "armor 2"] or ["attribute", target, "armor 2", "set"]
+    // Gives a troop or crystal an attribute. If it already has it: "max" (default) keeps the stronger
+    // one, "set" overwrites, "add" adds the numbers together.
+    attribute(state, ctx, target, attr, how = "max") {
+        const targets = resolveTargets(state, target, ctx);
+        for (const t of targets) setAttr(state, carrier(state, t), attr, how);
         return targets;
     },
 
@@ -191,6 +202,8 @@ const USEFUL = {
     buff: (state, ctx, target, atk = 0, spd = 0, hp = 0) =>
         (atk !== 0 || spd !== 0 || hp !== 0) && resolveTargets(state, target, ctx).some(t => t.type === 0),
     dmg: (state, ctx, target, amount) => amount > 0 && resolveTargets(state, target, ctx).length > 0,
+    attribute: (state, ctx, target, attr, how = "max") =>
+        resolveTargets(state, target, ctx).some(t => attrWouldChange(state, carrier(state, t), attr, how)),
     heal: (state, ctx, target, amount) => amount > 0 && resolveTargets(state, target, ctx).some(t =>
         t.crystal !== undefined ? state.players[t.crystal].hp < START_HP : t.type === 0 && t.hp < t.maxHp),
     powerup: (state, ctx, target) => resolveTargets(state, target, ctx).filter(t => t.type === 0).some(t =>

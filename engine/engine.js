@@ -5,6 +5,7 @@
 import { LANES, DRAW_PER_TURN, POWERUP_TURNS, costOf } from "./rules.js";
 import { drawCard, giveToken, flushPending, retire, floor0, log } from "./state.js";
 import { runEffects, enterBoard, leaveBoard, wouldDoSomething } from "./effects.js";
+import { dealDamage } from "./damage.js";
 
 export { createGame, mulligan } from "./state.js";
 export { validateDeck } from "./deck.js";
@@ -196,13 +197,13 @@ function fight(state) {
         if (!a) continue;
         if (d) {
             const aDamage = a.atk, dDamage = d.atk;
-            d.hp = floor0(d.hp - aDamage);
-            a.hp = floor0(a.hp - dDamage);
+            dealDamage(state, d, aDamage, a);     // armor and other attributes are handled in there
+            dealDamage(state, a, dDamage, d);
             if (d.hp <= 0) leaveBoard(state, d, "die", a);
             if (a.hp <= 0) leaveBoard(state, a, "die", d);
         } else {
-            state.players[def].hp = floor0(state.players[def].hp - a.atk);
-            log(state, `lane ${l}: player ${def}'s crystal takes ${a.atk}`);
+            const { dealt } = dealDamage(state, { crystal: def }, a.atk, a);
+            log(state, `lane ${l}: player ${def}'s crystal takes ${dealt}`);
         }
         cleanup(state);
     }

@@ -1,0 +1,107 @@
+// engine/attributes.js
+// Attributes are strings written "NAME" or "NAME PARAM", e.g. "armor 1".
+// Anything can carry them: a troop instance (troop.attr), a crystal (players[p].attr),
+// or a card's own data (card.attr, which is how a trick gets e.g. armor piercing).
+// A carrier can't have the same attribute twice. Nothing here ever changes an array in
+// place: a carrier's attr is always replaced by a new array, so card data stays untouched.
+
+import { floor0 } from "./state.js";
+
+// ---- the registry (add new attributes here) ----------------------------------
+// param: true  -> needs a number ("armor 1")
+// param: false -> takes none ("pierce")
+// prepare(ctx, attr) and modify(ctx, attr) are optional hooks used by dealDamage (damage.js):
+//   prepare: runs first on every attribute of the source and the target; sets flags
+//   modify:  runs second; changes ctx.amount
+// ctx = { state, source, target, amount, pierce }
+export const ATTRS = {
+    armor: {
+        param: true,
+        modify(ctx, a) { if (!ctx.pierce) ctx.amount = floor0(ctx.amount - a.n); },
+    },
+    pierce: { param: false, prepare(ctx) { ctx.pierce = true; } },
+};
+
+// ---- parsing -----------------------------------------------------------------
+
+export function parseAttr(text) {
+    const [name, param] = text.trim().split(/\s+/);
+    if (!ATTRS[name]) throw new Error(`Unknown attribute "${name}" in "${text}"`);
+    return { name, n: param === undefined ? undefined : Number(param) };
+}
+
+export function formatAttr(name, n) {
+    return n === undefined ? name : `${name} ${n}`;
+}
+
+// Problems in card data, as a list of strings (empty = fine). Call it from a test or the demo.
+export function validateAttributes(cards) {
+    const problems = [];
+    for (const [id, card] of Object.entries(cards)) {
+        const seen = new Set();
+        for (const text of card.attr ?? []) {
+            try {
+                const { name, n } = parseAttr(text);
+                if (ATTRS[name].param && !(Number.isFinite(n) && n >= 0)) problems.push(`${id}: "${text}" needs a number`);
+                if (!ATTRS[name].param && n !== undefined) problems.push(`${id}: "${text}" takes no parameter`);
+                if (seen.has(name)) problems.push(`${id}: "${name}" appears twice`);
+                seen.add(name);
+            } catch (e) {
+                problems.push(`${id}: ${e.message}`);
+            }
+        }
+    }
+    return problems;
+}
+
+// ---- reading -------------------------------------------------------------------
+
+// The thing that holds the attributes: a troop (or any card instance), or the player for { crystal: p }.
+export const carrier = (state, target) => (target.crystal !== undefined ? state.players[target.crystal] : target);
+
+// The attribute strings that currently apply to a carrier. An instance that has no attr of its own
+// (e.g. a trick that was never given any) uses its card's data.
+export function attrList(state, thing) {
+    if (!thing) return [];
+    return thing.attr ?? state.cards[thing.cardId]?.attr ?? [];
+}
+
+export const getAttr = (state, thing, name) =>
+    attrList(state, thing).map(parseAttr).find(a => a.name === name) ?? null;
+
+export const hasAttr = (state, thing, name) => getAttr(state, thing, name) !== null;
+
+// ---- changing ------------------------------------------------------------------
+// how, when the carrier already has this attribute with a parameter:
+//   "max" - the stronger one stays (default)
+//   "set" - overwrite with the new one, even if weaker
+//   "add" - the numbers are added together
+// An attribute without a parameter is either there or not.
+
+function merge(list, text, how) {
+    const incoming = parseAttr(text);
+    const i = list.findIndex(s => parseAttr(s).name === incoming.name);
+    if (i < 0) return [...list, formatAttr(incoming.name, incoming.n)];
+    const old = parseAttr(list[i]);
+    let n = incoming.n;
+    if (n !== undefined) {
+        if (how === "max") n = Math.max(old.n ?? 0, n);
+        else if (how === "add") n = (old.n ?? 0) + n;
+        else if (how !== "set") throw new Error(`Unknown attribute mode "${how}" (max, set, add)`);
+    }
+    const next = [...list];
+    next[i] = formatAttr(incoming.name, n);
+    return next;
+}
+
+// Would giving this attribute change anything? (for wouldDoSomething)
+export function attrWouldChange(state, thing, text, how = "max") {
+    const before = attrList(state, thing);
+    const after = merge(before, text, how);
+    return after.length !== before.length || after.some((s, i) => s !== before[i]);
+}
+
+export function setAttr(state, thing, text, how = "max") {
+    thing.attr = merge(attrList(state, thing), text, how);
+    return thing;
+}
