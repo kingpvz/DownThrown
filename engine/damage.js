@@ -18,8 +18,13 @@ export function dealDamage(state, target, amount, source = null) {
     const raw = floor0(amount);
     const ctx = { state, source, target: victim, amount: raw, pierce: false };
 
-    // Attributes of both sides take part. Flags first, so the order of the two sides never matters.
-    const attrs = [...attrList(state, source), ...attrList(state, victim)].map(parseAttr);
+    // Attributes of both sides take part, but each one only counts on the side it says
+    // ("on" in attributes.js): armor protects whoever carries it, so an armored attacker
+    // doesn't hit weaker. Flags first, so the order of the two sides never matters.
+    const attrs = [
+        ...attrList(state, source).map(text => ({ ...parseAttr(text), side: "source" })),
+        ...attrList(state, victim).map(text => ({ ...parseAttr(text), side: "target" })),
+    ].filter(a => (ATTRS[a.name].on ?? a.side) === a.side);
     for (const a of attrs) ATTRS[a.name].prepare?.(ctx, a);
     for (const a of attrs) ATTRS[a.name].modify?.(ctx, a);
 

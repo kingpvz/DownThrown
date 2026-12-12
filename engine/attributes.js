@@ -10,6 +10,8 @@ import { floor0 } from "./state.js";
 // ---- the registry (add new attributes here) ----------------------------------
 // param: true  -> needs a number ("armor 1")
 // param: false -> takes none ("pierce")
+// on: "source" | "target" -> which side has to carry it for its hooks to count (default: either).
+//   armor protects whoever carries it (target); pierce works for whoever deals the damage (source).
 // prepare(ctx, attr) and modify(ctx, attr) are optional hooks used by dealDamage (damage.js):
 //   prepare: runs first on every attribute of the source and the target; sets flags
 //   modify:  runs second; changes ctx.amount
@@ -17,9 +19,10 @@ import { floor0 } from "./state.js";
 export const ATTRS = {
     armor: {
         param: true,
+        on: "target",
         modify(ctx, a) { if (!ctx.pierce) ctx.amount = floor0(ctx.amount - a.n); },
     },
-    pierce: { param: false, prepare(ctx) { ctx.pierce = true; } },
+    pierce: { param: false, on: "source", prepare(ctx) { ctx.pierce = true; } },
 };
 
 // ---- parsing -----------------------------------------------------------------
