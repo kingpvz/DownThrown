@@ -51,6 +51,12 @@ export const card = {
         event: { damage: [["buff", "target", 0, -2, -1]], fast: [["buff", "this", 1, -2, 1]], death: [["attribute", "random:sa", "armor 1", "add"]] },
         power: [["dmg", "*:o", 2]] //deal 2 damage to every opponent's troop
     },
+    dealer: {
+        cost: 3, rare: 1, class: 'pro human', type: 0,
+        atk: 1, spd: 8, hp: 2, eq: 1, core: '', attr: [],
+        event: { start: [["draw"]], end: [["draw"]] },
+        power: [["draw", 4]]
+    }
 
     // TRICKS
     drawer: {
