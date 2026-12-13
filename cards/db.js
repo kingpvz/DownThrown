@@ -56,7 +56,7 @@ export const card = {
         atk: 1, spd: 8, hp: 2, eq: 1, core: '', attr: [],
         event: { start: [["draw"]], end: [["draw"]] },
         power: [["draw", 4]]
-    }
+    },
 
     // TRICKS
     drawer: {
