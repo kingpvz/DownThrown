@@ -6,7 +6,7 @@
 // When you add a new kind of field to cards (evo, const, ...), add it to KNOWN_FIELDS below.
 
 import { card as CARDS } from "../cards/db.js";
-import { createGame, startGame } from "./engine.js";
+import { createGame, startGame, endPhase } from "./engine.js";
 import { runEffects, EVENT_NAMES, EFFECT_NAMES } from "./effects.js";
 import { makeInstance } from "./state.js";
 import { validateAttributes } from "./attributes.js";
@@ -92,6 +92,78 @@ for (const [id, base] of Object.entries(CARDS)) {
     }
   }
 }
+
+// ---- 3. event order -----------------------------------------------------------
+
+function place(game, id, owner, lane, stats = {}) {
+  const troop = Object.assign(makeInstance(game, id, owner), stats);
+  game.lanes[lane].troops[owner] = troop;
+  troop.lane = lane;
+  return troop;
+}
+
+// "start" / "end": lane by lane, leftmost first.
+{
+  const game = freshGame();
+  const A = game.attacker, D = 1 - A;
+  place(game, "dealer", A, 4);
+  place(game, "dealer", D, 2);
+  place(game, "dealer", A, 0);
+  game.players.forEach(p => (p.hand.length = 0));
+  const from = game.log.length;
+  endPhase(game); endPhase(game); endPhase(game);
+
+  const order = game.log.slice(from)
+    .map(s => s.match(/^lane (\d): .* (start|end) event$/))
+    .filter(Boolean).map(m => `${m[1]} ${m[2]}`).join(", ");
+  const expected = "0 end, 2 end, 4 end, 0 start, 2 start, 4 start";
+  if (order !== expected) bad("dealer", `turn events ran as "${order}", expected "${expected}"`);
+  const hands = `${game.players[A].hand.length} ${game.players[D].hand.length}`;
+  if (hands !== "5 3") bad("dealer", `hand sizes are "${hands}", expected "5 3"`);
+}
+
+// Two troops that kill each other: the faster one goes first, the attacker on a tie.
+for (const [label, atkSpd, defSpd, defenderFirst] of [["faster attacker", 5, 1, false], ["faster defender", 1, 5, true], ["tie", 3, 3, false]]) {
+  const game = freshGame();
+  const A = game.attacker, D = 1 - A;
+  place(game, mainTroops[0], A, 0, { atk: 9, hp: 1, spd: atkSpd });
+  place(game, mainTroops[0], D, 0, { atk: 9, hp: 1, spd: defSpd });
+  const from = game.log.length;
+  endPhase(game); endPhase(game); endPhase(game);
+  const first = game.log.slice(from).find(s => s.endsWith("is destroyed"));
+  const expected = defenderFirst ? D : A;
+  if (!first?.includes(`(player ${expected})`)) bad("fight order", `${label}: expected player ${expected} to go first, got "${first}"`);
+}
+
+// The full timeline of a fight, with a test card that has every combat event.
+function duelLog(attacker, defender) {
+  const game = freshGame();
+  const A = game.attacker, D = 1 - A;
+  const event = { fast: [], slow: [], damage: [], hurt: [], destroy: [], death: [] };
+  game.cards = { ...CARDS, atkdummy: { ...CARDS[mainTroops[0]], event, ...attacker.card },
+                           defdummy: { ...CARDS[mainTroops[0]], event, ...defender.card } };
+  place(game, "atkdummy", A, 0, attacker.stats);
+  place(game, "defdummy", D, 0, defender.stats);
+  const from = game.log.length;
+  endPhase(game); endPhase(game); endPhase(game);
+  return game.log.slice(from)
+    .map(line => line.match(/(atk|def)dummy .* (\w+) event$/))
+    .filter(Boolean).map(m => `${m[1]} ${m[2]}`).join(", ");
+}
+function expectLog(label, got, expected) {
+  if (got !== expected) bad("fight order", `${label}: got "${got}", expected "${expected}"`);
+}
+const dies = spd => ({ stats: { atk: 9, hp: 1, spd } });
+const lives = spd => ({ stats: { atk: 1, hp: 20, spd } });
+
+expectLog("faster defender, both die", duelLog(dies(2), dies(7)),
+  "def fast, atk slow, def damage, atk damage, def hurt, atk hurt, def destroy, def death, atk destroy, atk death");
+expectLog("tie, both die", duelLog(dies(3), dies(3)),
+  "atk damage, def damage, atk hurt, def hurt, atk destroy, atk death, def destroy, def death");
+// Losing speed during the fight doesn't turn "fast" into "slow".
+const slowsDown = { event: { fast: [], slow: [], damage: [["buff", "this", 0, -6, 0]] } };
+expectLog("speed changes mid-fight", duelLog({ ...lives(7), card: slowsDown }, lives(2)),
+  "atk fast, def slow, atk damage, def damage, def hurt");
 
 // ---- the result ---------------------------------------------------------------
 

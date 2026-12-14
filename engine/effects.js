@@ -5,14 +5,14 @@
 // step" inside an "alter".
 
 import { START_HP, MAX_HAND } from "./rules.js";
-import { makeInstance, drawCard, addToHand, retire, floor0, log } from "./state.js";
+import { makeInstance, drawCard, addToHand, retire, floor0, log, turnOrder } from "./state.js";
 import { dealDamage } from "./damage.js";
 import { carrier, setAttr, attrWouldChange } from "./attributes.js";
 
 export const PREV = "?";
 
 // The events a card can have in its `event: { ... }` (names and texts: loc/en_us/events.js).
-export const EVENT_NAMES = ["play", "death", "destroy", "replace", "hurt", "damage", "fast", "slow"];
+export const EVENT_NAMES = ["play", "death", "destroy", "replace", "hurt", "damage", "fast", "slow", "start", "end"];
 
 const MAX_DEPTH = 50;   // effects that trigger effects that trigger effects... a loop gets stopped here
 
@@ -38,18 +38,23 @@ export function enterBoard(state, troop, lane) {
     runEffects(state, state.cards[troop.cardId].event?.play, { owner: troop.owner, self: troop, lane });
 }
 
+// Takes a troop off the board without running any events. Returns false if it was already gone.
+export function removeTroop(state, troop, how = "die") {
+    const slots = state.lanes[troop.lane].troops;
+    if (slots[troop.owner] !== troop) return false;
+    slots[troop.owner] = null;
+    if (how !== "transform") retire(state, troop);
+    if (how === "die") log(state, `${troop.cardId} (player ${troop.owner}) is destroyed`);
+    return true;
+}
+
 // How a troop leaves the board:
 //   "die"       - killed (hp 0 or less, a kill effect...): goes to the discard pile, death event runs
 //   "evolve"    - replaced by an evolution: goes to the discard pile, but NO death event
 //   "transform" - turned into another card: not discarded at all, the card just changed
 export function leaveBoard(state, troop, how = "die", killer = null) {
-    const slots = state.lanes[troop.lane].troops;
-    if (slots[troop.owner] !== troop) return false;      // already gone
-    slots[troop.owner] = null;
-    if (how === "transform") return true;
-    retire(state, troop);
+    if (!removeTroop(state, troop, how)) return false;
     if (how === "die") {
-        log(state, `${troop.cardId} (player ${troop.owner}) is destroyed`);
         const lane = troop.lane;
         runEffects(state, state.cards[troop.cardId].event?.death, { owner: troop.owner, self: troop, lane });
         if (killer) {
@@ -57,6 +62,11 @@ export function leaveBoard(state, troop, how = "die", killer = null) {
         }
     }
     return true;
+}
+
+// Runs one of a troop's events.
+export function troopEvent(state, troop, name, target) {
+    runEffects(state, state.cards[troop.cardId].event?.[name], { owner: troop.owner, self: troop, lane: troop.lane, target });
 }
 
 // After damage went through (dealt > 0): the source's "damage" event (target = whatever it
@@ -357,15 +367,15 @@ function resolveTargets(state, spec, ctx, dry = false) {
         throw new Error(`Bad target flags "${flags}" in "${spec}" (first: a/s/o, second: a/p/h/e)`);
     }
 
+    // Board troops are listed lane by lane (leftmost first), so their events run in that order.
     const found = [];
-    for (const p of [0, 1]) {
-        const mine = p === ctx.owner;
-        if ((who === "s" && !mine) || (who === "o" && mine)) continue;
-        if (where === "a" || where === "h") found.push(...state.players[p].hand);
-        if (where === "a" || where === "p") {
-            for (const lane of state.lanes) if (lane.troops[p]) found.push(lane.troops[p]);
-        }
-        if (where === "e" && state.lanes[ctx.lane]?.troops[p]) found.push(state.lanes[ctx.lane].troops[p]);
+    const players = turnOrder(state).filter(p => who === "a" || (who === "s") === (p === ctx.owner));
+    if (where === "a" || where === "h") for (const p of players) found.push(...state.players[p].hand);
+    if (where === "a" || where === "p") {
+        for (const lane of state.lanes) for (const p of players) if (lane.troops[p]) found.push(lane.troops[p]);
+    }
+    if (where === "e") {
+        for (const p of players) if (state.lanes[ctx.lane]?.troops[p]) found.push(state.lanes[ctx.lane].troops[p]);
     }
 
     if (key === "random") {

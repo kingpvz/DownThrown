@@ -105,4 +105,16 @@ showPlayable(A);
 play(A, "powerup", { lane: 3 });           // refused
 play(A, "megaheal", {});                   // heals our crystal, not above 20
 out(describe(game));
+
+// Start / end events: the dealer in lane 4 is played first, but lane 0 still fires first.
+game.lanes.forEach(lane => (lane.troops = [null, null]));   // demo cheat: empty board
+endPhase(game);                                             // fight, next turn
+game.players.forEach(p => p.hand.splice(5));                // demo cheat: room to draw
+const B = game.attacker;
+give(B, "dealer"); play(B, "dealer", { lane: 4 });
+endPhase(game);
+give(1 - B, "dealer"); play(1 - B, "dealer", { lane: 0 });
+endPhase(game);
+endPhase(game);                                             // fight, "end", next turn, "start"
+out(describe(game));
 out("\nlog:\n" + game.log.join("\n"));

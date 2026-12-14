@@ -15,6 +15,9 @@ export function shuffle(arr, rng) {
     return arr;
 }
 
+// Who goes first within a lane when speed doesn't decide it: the attacker.
+export const turnOrder = state => (state.attacker === 1 ? [1, 0] : [0, 1]);
+
 export function log(state, msg) {
     state.log.push(msg);
 }

@@ -4,6 +4,8 @@ export const loc = {
     destroy: { name: "When This Destroys a Troop" },
     hurt: { name: "When Hurt" },
     damage: { name: "When This Deals Damage" },
-    fast: { name: "When Overcoming", desc: "This event occurs when, while attacking, this has a greater speed than the attacked troop." },
-    slow: { name: "When Overcame", desc: "This event occurs when, while attacking, this has a lesser speed than the attacked troop." }
+    fast: { name: "When Overcoming", desc: "This event occurs when, during combat, this has a greater speed than the attacked troop." },
+    slow: { name: "When Overcame", desc: "This event occurs when, during combat, this has a lesser speed than the attacked troop." },
+    start: { name: "Start of Turn" },
+    end: { name: "End of Turn" }
 };
