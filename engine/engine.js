@@ -4,8 +4,7 @@
 
 import { LANES, DRAW_PER_TURN, POWERUP_TURNS, costOf } from "./rules.js";
 import { drawCard, giveToken, flushPending, retire, floor0, log, turnOrder } from "./state.js";
-import { runEffects, enterBoard, leaveBoard, wouldDoSomething, damageEvents, troopEvent, removeTroop } from "./effects.js";
-import { dealDamage } from "./damage.js";
+import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal } from "./effects.js";
 
 export { createGame, mulligan } from "./state.js";
 export { validateDeck } from "./deck.js";
@@ -36,20 +35,33 @@ function startTurn(state) {
   checkWinner(state);
 }
 
+// Runs one event of an area or a troop in a lane (and the cleanup after it). Does nothing if
+// the card has no such event, or is already gone from the lane by now.
+function fireEvent(state, card, lane, name) {
+  const here = state.lanes[lane];
+  if (here.area !== card && here.troops[card.owner] !== card) return;   // gone by now
+  const effects = state.cards[card.cardId].event?.[name];
+  if (!effects) return;
+  log(state, `lane ${lane}: ${card.cardId} (player ${card.owner}) ${name} event`);
+  runEffects(state, effects, { owner: card.owner, self: card, lane });
+  cleanup(state);
+}
+
 // Runs "start" or "end" events, lane 0 first. In a lane: area, attacker's troop, defender's troop.
 function turnEvents(state, name) {
   // Listed before anything runs: a card that arrives during these events waits for the next time.
   const queue = state.lanes.flatMap((lane, l) =>
     [lane.area, ...turnOrder(state).map(p => lane.troops[p])].filter(Boolean).map(card => ({ card, lane: l })));
-  for (const { card, lane } of queue) {
-    const here = state.lanes[lane];
-    if (here.area !== card && here.troops[card.owner] !== card) continue;   // gone by now
-    const effects = state.cards[card.cardId].event?.[name];
-    if (!effects) continue;
-    log(state, `lane ${lane}: ${card.cardId} (player ${card.owner}) ${name} event`);
-    runEffects(state, effects, { owner: card.owner, self: card, lane });
-    cleanup(state);
-  }
+  for (const { card, lane } of queue) fireEvent(state, card, lane, name);
+}
+
+// Runs the "before" or "after" events of one lane's fight, in the same order: area, attacker's
+// troop, defender's troop. The cards are listed when this is called, so for "after" only what
+// is still on the board counts (a troop that died in the fight doesn't get its "after").
+function laneEvents(state, lane, name) {
+  const here = state.lanes[lane];
+  const queue = [here.area, ...turnOrder(state).map(p => here.troops[p])].filter(Boolean);
+  for (const card of queue) fireEvent(state, card, lane, name);
 }
 
 // Ends the current phase. After the last phase the fight happens and the next turn starts.
@@ -206,59 +218,28 @@ export function playCard(state, p, instanceId, choice = {}) {
   return { ok: true };
 }
 
-// PLACEHOLDER combat (you haven't defined it yet): in each lane the attacker's
-// troop fights the defender's troop there, or hits the defender's crystal if the lane is empty.
-//
-// When two troops fight, F is the one that was faster BEFORE the fight (the attacker's troop
-// on a tie) and S is the other one. Speed changes during the fight don't matter. The order:
-//   F strikes, S strikes
-//   F's "fast", S's "slow"              (neither on a tie)
-//   F's "damage", S's "damage"          (only if it dealt damage)
-//   F's "hurt", S's "hurt"              (only if it took damage)
-//   F's "destroy" and "death", then S's "destroy" and "death"
-// Events run even if their troop is at 0 hp, but nothing can target a dead troop.
+// PLACEHOLDER combat (you haven't defined it yet). Lane by lane, leftmost first. A lane has a
+// fight when anything is in it (an area or any troop, whoever's), and then:
+//   1. "before" events (area, attacker's troop, defender's troop), each followed by a cleanup
+//   2. whoever is still there fights: two troops fight each other; a lone troop, the attacker's
+//      or the defender's, hits the opponent's crystal. "before" events can change who is left,
+//      e.g. if the attacker's troop dies there, the defender's troop still hits the crystal.
+//   3. "after" events of whatever is still on the board
+// How two troops fight (strikes, fast / slow / damage / hurt / destroy / death events) is
+// `exchange` in effects.js, the same code the "attack" effect (bonus attacks) uses.
 function fight(state) {
     const atk = state.attacker, def = 1 - atk;
     log(state, "fight!");
     for (let l = 0; l < LANES; l++) {
-        const a = state.lanes[l].troops[atk];
-        if (!a) continue;
-        const d = state.lanes[l].troops[def];
-        if (d) {
-            duel(state, l, a, d);
-        } else {
-            const crystal = { crystal: def };
-            const { dealt } = dealDamage(state, crystal, a.atk, a);
-            log(state, `lane ${l}: player ${def}'s crystal takes ${dealt}`);
-            damageEvents(state, a, crystal, dealt);
-        }
+        const here = state.lanes[l];
+        if (!here.area && !here.troops[atk] && !here.troops[def]) continue;   // empty lane
+        laneEvents(state, l, "before");
+        const a = here.troops[atk];                          // read again: "before" events can change the lane
+        const d = here.troops[def];
+        if (a && d) exchange(state, l, a, d, { counter: true });
+        else if (a || d) strikeCrystal(state, a ?? d, l);
         cleanup(state);
-    }
-}
-
-// a = the attacker's troop, d = the defender's troop in the same lane
-function duel(state, lane, a, d) {
-    const tie = a.spd === d.spd;                        // speed is read once, before the strikes
-    const [f, s] = d.spd > a.spd ? [d, a] : [a, d];
-    const fDealt = dealDamage(state, s, f.atk, f).dealt;
-    const sDealt = dealDamage(state, f, s.atk, s).dealt;
-
-    const fire = (troop, name) => {
-        if (!state.cards[troop.cardId].event?.[name]) return;
-        log(state, `lane ${lane}: ${troop.cardId} (player ${troop.owner}) ${name} event`);
-        troopEvent(state, troop, name, troop === f ? s : f);
-    };
-    if (!tie) { fire(f, "fast"); fire(s, "slow"); }
-    if (fDealt > 0) fire(f, "damage");
-    if (sDealt > 0) fire(s, "damage");
-    if (sDealt > 0) fire(f, "hurt");
-    if (fDealt > 0) fire(s, "hurt");
-
-    // Both dead troops leave the board before any "destroy" / "death" event runs.
-    const dead = [f, s].filter(t => t.hp <= 0 && removeTroop(state, t));
-    for (const [troop, other] of [[f, s], [s, f]]) {
-        if (dead.includes(other)) fire(troop, "destroy");
-        if (dead.includes(troop)) fire(troop, "death");
+        laneEvents(state, l, "after");
     }
 }
 

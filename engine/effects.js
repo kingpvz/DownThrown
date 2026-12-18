@@ -3,6 +3,11 @@
 // Each effect is [name, ...args]. Nested effects are run first and their
 // result is passed in as an argument. "?" means "the result of the previous
 // step" inside an "alter".
+//
+// This file also holds the combat primitives (exchange, strikeCrystal, bonusAttack).
+// They live here on purpose: combat runs effects, and the "attack" effect runs combat, so the
+// two need each other. Keeping them in one module means there is no circular import.
+// engine.js (the normal fight) uses the very same functions, so there is one set of combat rules.
 
 import { START_HP, MAX_HAND } from "./rules.js";
 import { makeInstance, drawCard, addToHand, retire, floor0, log, turnOrder } from "./state.js";
@@ -82,6 +87,87 @@ export function damageEvents(state, source, victim, dealt) {
     if (victim.type === 0) {
         runEffects(state, state.cards[victim.cardId].event?.hurt, { owner: victim.owner, self: victim, lane: victim.lane, target: source ?? undefined });
     }
+}
+
+// ---- combat: strikes and bonus attacks -----------------------------------
+
+// One of a troop's combat events: logs it, then runs it. target = the troop it fought.
+function fightEvent(state, lane, troop, name, target) {
+    if (!state.cards[troop.cardId].event?.[name]) return;
+    log(state, `lane ${lane}: ${troop.cardId} (player ${troop.owner}) ${name} event`);
+    troopEvent(state, troop, name, target);
+}
+
+// A troop hits the enemy crystal (its lane has no enemy troop).
+export function strikeCrystal(state, troop, lane) {
+    const def = 1 - troop.owner;
+    const crystal = { crystal: def };
+    const { dealt } = dealDamage(state, crystal, troop.atk, troop);
+    log(state, `lane ${lane}: player ${def}'s crystal takes ${dealt}`);
+    damageEvents(state, troop, crystal, dealt);
+}
+
+// Two troops in one lane fight. a = the troop that attacks (the attacker's troop in a normal
+// fight, the troop making a bonus attack otherwise), d = the troop it fights.
+// counter: true  = a normal fight, both troops strike
+//          false = a bonus attack, only a strikes (d's fast / slow events still happen)
+//
+// F is the one that was faster BEFORE the fight (a on a tie) and S is the other one.
+// Speed changes during the fight don't matter. The order:
+//   F strikes, S strikes                (S doesn't strike when counter is false and S is d)
+//   F's "fast", S's "slow"              (neither on a tie)
+//   F's "damage", S's "damage"          (only if it dealt damage)
+//   F's "hurt", S's "hurt"              (only if it took damage)
+//   F's "destroy" and "death", then S's "destroy" and "death"
+// Events run even if their troop is at 0 hp, but nothing can target a dead troop.
+// Troops at 0 hp leave the board before any "destroy" / "death" event runs.
+// "destroy" only goes to the troop that caused the kill: its strike took the last hp, or one
+// of its own events did. A troop that killed itself (or died to something else) has no killer.
+export function exchange(state, lane, a, d, { counter = true } = {}) {
+    const tie = a.spd === d.spd;                        // speed is read once, before the strikes
+    const [f, s] = d.spd > a.spd ? [d, a] : [a, d];
+    const strikes = troop => counter || troop === a;
+    const fDealt = strikes(f) ? dealDamage(state, s, f.atk, f).dealt : 0;
+    const sDealt = strikes(s) ? dealDamage(state, f, s.atk, s).dealt : 0;
+
+    // victim -> the troop that killed it. A strike that left the victim at 0 hp is the killer's;
+    // so is a kill made by one of the killer's own events (the victim was alive before it ran).
+    const killer = new Map();
+    const credit = (troop, victim) => { if (victim.hp <= 0 && !killer.has(victim)) killer.set(victim, troop); };
+    if (fDealt > 0) credit(f, s);
+    if (sDealt > 0) credit(s, f);
+
+    const fire = (troop, name) => {
+        const other = troop === f ? s : f;
+        const wasAlive = other.hp > 0;
+        fightEvent(state, lane, troop, name, other);
+        if (wasAlive) credit(troop, other);
+    };
+    if (!tie) { fire(f, "fast"); fire(s, "slow"); }
+    if (fDealt > 0) fire(f, "damage");
+    if (sDealt > 0) fire(s, "damage");
+    if (sDealt > 0) fire(f, "hurt");
+    if (fDealt > 0) fire(s, "hurt");
+
+    const dead = [f, s].filter(t => t.hp <= 0 && removeTroop(state, t));
+    for (const [troop, other] of [[f, s], [s, f]]) {
+        if (dead.includes(other) && killer.get(other) === troop) fire(troop, "destroy");
+        if (dead.includes(troop)) fire(troop, "death");
+    }
+}
+
+// A bonus attack: the troop fights in its current lane like it normally would (same speed
+// comparison, same events), except that the enemy troop there doesn't strike back, and the
+// lane's "before" / "after" events don't happen. With no enemy troop it hits the crystal.
+// Returns false (and does nothing) if the troop is not on the board or is already dead.
+export function bonusAttack(state, troop) {
+    if (!isOnBoard(state, troop) || troop.hp <= 0) return false;
+    const lane = troop.lane;
+    log(state, `lane ${lane}: ${troop.cardId} (player ${troop.owner}) makes a bonus attack`);
+    const other = state.lanes[lane].troops[1 - troop.owner];
+    if (other && other.hp > 0) exchange(state, lane, troop, other, { counter: false });
+    else strikeCrystal(state, troop, lane);
+    return true;
 }
 
 // ctx = { owner: playerIndex, self: theCardInstance, lane: laneIndex, target, prev }
@@ -243,6 +329,21 @@ const EFFECTS = {
         }
         return troops;
     },
+
+    // ["attack", target] or ["attack", target, 3]: the troop(s) make that many bonus attacks (1 by
+    // default) in their current lane (see bonusAttack above). Each one is a full attack with its
+    // fast / slow / damage / hurt / destroy / death events, but the enemy troop doesn't strike back
+    // and "before" / "after" don't happen. A troop that dies or leaves the board stops attacking.
+    attack(state, ctx, target, amount = 1) {
+        if (!Number.isInteger(amount) || amount < 0) throw new Error(`attack: the amount must be a whole number of 0 or more, got ${amount}`);
+        const troops = resolveTargets(state, target, ctx).filter(t => isOnBoard(state, t));
+        for (const t of troops) {
+            for (let i = 0; i < amount; i++) {
+                if (!bonusAttack(state, t)) break;
+            }
+        }
+        return troops;
+    },
 };
 
 export const EFFECT_NAMES = [...Object.keys(SPECIAL), ...Object.keys(EFFECTS)];
@@ -280,6 +381,9 @@ const USEFUL = {
         t.crystal !== undefined ? state.players[t.crystal].hp < START_HP : isOnBoard(state, t) && t.hp < t.maxHp),
     powerup: (state, ctx, target) => resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t =>
         (state.cards[t.cardId].power ?? []).some(node => isUseful(state, node, { owner: t.owner, self: t, lane: t.lane }))),
+    // a bonus attack always does something (it hits a troop or the crystal) as long as a troop on the board can make it
+    attack: (state, ctx, target, amount = 1) =>
+        amount > 0 && resolveTargets(state, target, ctx, true).some(t => isOnBoard(state, t) && t.hp > 0),
 };
 
 function isUseful(state, node, ctx) {

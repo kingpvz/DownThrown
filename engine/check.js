@@ -2,6 +2,7 @@
 // Checks every card in the database:
 //   1. the data: unknown fields, events, effects, targets and attributes
 //   2. every ability (events, power, act) is run once in a throwaway game, to see that nothing crashes
+//   3. the order of events (turn events, fights, before / after) and how bonus attacks work
 // Open engine/check.html through your local server (python -m http.server) and read the page.
 // When you add a new kind of field to cards (evo, const, ...), add it to KNOWN_FIELDS below.
 
@@ -135,20 +136,29 @@ for (const [label, atkSpd, defSpd, defenderFirst] of [["faster attacker", 5, 1, 
   if (!first?.includes(`(player ${expected})`)) bad("fight order", `${label}: expected player ${expected} to go first, got "${first}"`);
 }
 
-// The full timeline of a fight, with a test card that has every combat event.
-function duelLog(attacker, defender) {
+// A test fight in lane 0: an attacker's troop "atkdummy" and a defender's troop "defdummy", both
+// with every event in `names` (empty, they just log). attacker / defender = { stats, card }:
+// stats are set on the troop, card is merged into its card data (e.g. to give it an event with effects).
+const FIGHT_EVENTS = ["fast", "slow", "damage", "hurt", "destroy", "death"];
+function setupDuel(attacker, defender, names = FIGHT_EVENTS) {
   const game = freshGame();
   const A = game.attacker, D = 1 - A;
-  const event = { fast: [], slow: [], damage: [], hurt: [], destroy: [], death: [] };
+  const event = Object.fromEntries(names.map(name => [name, []]));
   game.cards = { ...CARDS, atkdummy: { ...CARDS[mainTroops[0]], event, ...attacker.card },
                            defdummy: { ...CARDS[mainTroops[0]], event, ...defender.card } };
-  place(game, "atkdummy", A, 0, attacker.stats);
-  place(game, "defdummy", D, 0, defender.stats);
-  const from = game.log.length;
+  const atkTroop = place(game, "atkdummy", A, 0, attacker.stats);
+  const defTroop = place(game, "defdummy", D, 0, defender.stats);
+  return { game, A, D, atkTroop, defTroop, from: game.log.length };
+}
+// The combat events that happened since `from`, like "atk fast, def slow".
+const eventLog = (game, from) => game.log.slice(from)
+  .map(line => line.match(/(atk|def)dummy .* (\w+) event$/))
+  .filter(Boolean).map(m => `${m[1]} ${m[2]}`).join(", ");
+// The full timeline of a normal fight.
+function duelLog(attacker, defender, names) {
+  const { game, from } = setupDuel(attacker, defender, names);
   endPhase(game); endPhase(game); endPhase(game);
-  return game.log.slice(from)
-    .map(line => line.match(/(atk|def)dummy .* (\w+) event$/))
-    .filter(Boolean).map(m => `${m[1]} ${m[2]}`).join(", ");
+  return eventLog(game, from);
 }
 function expectLog(label, got, expected) {
   if (got !== expected) bad("fight order", `${label}: got "${got}", expected "${expected}"`);
@@ -164,6 +174,120 @@ expectLog("tie, both die", duelLog(dies(3), dies(3)),
 const slowsDown = { event: { fast: [], slow: [], damage: [["buff", "this", 0, -6, 0]] } };
 expectLog("speed changes mid-fight", duelLog({ ...lives(7), card: slowsDown }, lives(2)),
   "atk fast, def slow, atk damage, def damage, def hurt");
+
+// ---- "before" / "after" -------------------------------------------------------
+// "before" comes first in the lane (area, attacker's troop, defender's troop), "after" comes last,
+// and a troop that died in the fight doesn't get its "after".
+const withLaneEvents = [...FIGHT_EVENTS, "before", "after"];
+expectLog("before / after, both live", duelLog(lives(7), lives(2), withLaneEvents),
+  "atk before, def before, atk fast, def slow, atk damage, def damage, atk hurt, def hurt, atk after, def after");
+expectLog("before / after, both die", duelLog(dies(2), dies(7), withLaneEvents),
+  "atk before, def before, def fast, atk slow, def damage, atk damage, def hurt, atk hurt, def destroy, def death, atk destroy, atk death");
+
+// "before" can change the fight: here it kills the blocker, so the attacker hits the crystal.
+{
+  const game = freshGame();
+  const A = game.attacker, D = 1 - A;
+  game.cards = { ...CARDS, killer: { ...CARDS[mainTroops[0]], event: { before: [["dmg", "*:oe", 99]] } } };
+  place(game, "killer", A, 0, { atk: 3 });
+  place(game, mainTroops[0], D, 0, { hp: 1 });
+  const crystalBefore = game.players[D].hp;
+  endPhase(game); endPhase(game); endPhase(game);
+  if (game.players[D].hp !== crystalBefore - 3) bad("before", `the crystal has ${game.players[D].hp} hp, expected ${crystalBefore - 3} (the blocker died in "before")`);
+}
+
+// A lane with only the defender's troop still has a fight: it hits the attacker's crystal.
+{
+  const { game, A, from } = setupDuel(lives(3), { stats: { atk: 4, hp: 20, spd: 3 } }, withLaneEvents);
+  game.lanes[0].troops[A] = null;                     // take the attacker's troop away
+  const crystalBefore = game.players[A].hp;
+  endPhase(game); endPhase(game); endPhase(game);
+  expectLog("lone defender", eventLog(game, from), "def before, def after");
+  if (game.players[A].hp !== crystalBefore - 4) bad("lone defender", `the attacker's crystal has ${game.players[A].hp} hp, expected ${crystalBefore - 4}`);
+}
+
+// "before" kills the attacker's troop, the defender's troop survives and hits the attacker's crystal.
+{
+  const game = freshGame();
+  const A = game.attacker, D = 1 - A;
+  game.cards = { ...CARDS, killer: { ...CARDS[mainTroops[0]], event: { before: [["dmg", "*:oe", 99]] } } };
+  place(game, mainTroops[0], A, 0, { hp: 1 });
+  place(game, "killer", D, 0, { atk: 3 });
+  const crystalBefore = game.players[A].hp;
+  endPhase(game); endPhase(game); endPhase(game);
+  if (game.players[A].hp !== crystalBefore - 3) bad("before", `the attacker's crystal has ${game.players[A].hp} hp, expected ${crystalBefore - 3} (its troop died in "before")`);
+}
+
+// Areas: their before / after run first in the lane, and even when the lane has no troops at all.
+{
+  const area = { type: 2, cost: 1, rare: 0, class: "", event: { before: [], after: [] } };
+  const areaLog = game => game.log.map(line => line.match(/(area|atk|def)dummy .* (\w+) event$/))
+    .filter(Boolean).map(m => `${m[1]} ${m[2]}`).join(", ");
+
+  const { game } = setupDuel(lives(7), lives(2), withLaneEvents);
+  game.cards = { ...game.cards, areadummy: area };
+  game.lanes[0].area = makeInstance(game, "areadummy", 0);
+  endPhase(game); endPhase(game); endPhase(game);
+  expectLog("area in a fight", areaLog(game),
+    "area before, atk before, def before, atk fast, def slow, atk damage, def damage, atk hurt, def hurt, area after, atk after, def after");
+
+  const empty = freshGame();
+  empty.cards = { ...CARDS, areadummy: area };
+  empty.lanes[3].area = makeInstance(empty, "areadummy", 0);
+  endPhase(empty); endPhase(empty); endPhase(empty);
+  expectLog("area in an empty lane", areaLog(empty), "area before, area after");
+}
+
+// ---- bonus attacks ("attack" effect) -------------------------------------------
+// The troop strikes, the troop it fights does NOT strike back, the speed comparison still decides
+// "fast" / "slow" (both sides' events happen), and "before" / "after" never run.
+function bonus(attacker, defender, amount, names = withLaneEvents) {
+  const s = setupDuel(attacker, defender, names);
+  runEffects(s.game, [["attack", "this", amount]], { owner: s.A, self: s.atkTroop, lane: 0 });
+  return { ...s, log: eventLog(s.game, s.from) };
+}
+const striker = spd => ({ stats: { atk: 2, hp: 20, spd } });
+const wall = (spd, hp = 10) => ({ stats: { atk: 9, hp, spd } });
+
+{
+  const r = bonus(striker(5), wall(1), 2);
+  expectLog("bonus attack, faster", r.log, "atk fast, def slow, atk damage, def hurt, atk fast, def slow, atk damage, def hurt");
+  if (r.atkTroop.hp !== 20 || r.defTroop.hp !== 6) bad("bonus attack", `hp is ${r.atkTroop.hp} / ${r.defTroop.hp}, expected 20 / 6 (the enemy doesn't strike back)`);
+}
+expectLog("bonus attack, slower", bonus(striker(1), wall(5), 1).log, "def fast, atk slow, atk damage, def hurt");
+expectLog("bonus attack, tie", bonus(striker(3), wall(3), 1).log, "atk damage, def hurt");
+
+// Kills the blocker with the first attack, the second one hits the crystal.
+{
+  const r = bonus(striker(5), wall(1, 1), 2);
+  expectLog("bonus attack kills", r.log, "atk fast, def slow, atk damage, def hurt, atk destroy, def death");
+  if (r.game.players[r.D].hp !== 18) bad("bonus attack", `the crystal has ${r.game.players[r.D].hp} hp, expected 18`);
+}
+
+// A lone troop hits the crystal.
+{
+  const game = freshGame();
+  const A = game.attacker;
+  const troop = place(game, mainTroops[0], A, 1, { atk: 3 });
+  runEffects(game, [["attack", "this", 2]], { owner: A, self: troop, lane: 1 });
+  if (game.players[1 - A].hp !== 14) bad("bonus attack", `the crystal has ${game.players[1 - A].hp} hp, expected 14`);
+}
+
+// A troop that dies during a bonus attack makes no more of them (this one kills itself with "damage").
+{
+  const suicidal = { ...striker(5), card: { event: { damage: [["buff", "this", 0, 0, -99]] } } };
+  const r = bonus(suicidal, wall(1), 3);
+  expectLog("bonus attack, attacker dies", r.log, "def slow, atk damage, def hurt");
+  if (r.defTroop.hp !== 8) bad("bonus attack", `the enemy has ${r.defTroop.hp} hp, expected 8 (only one attack)`);
+}
+
+// "destroy" goes to the troop that did the kill, also when one of its events did it.
+{
+  const eventKiller = { stats: { atk: 9, hp: 10, spd: 5 },
+    card: { event: { fast: [["dmg", "*:oe", 99]], slow: [], damage: [], hurt: [], destroy: [], death: [] } } };
+  expectLog("bonus attack, killed by an event", bonus(striker(1), eventKiller, 1).log,
+    "def fast, atk slow, atk damage, def hurt, def destroy, atk death");
+}
 
 // ---- the result ---------------------------------------------------------------
 
