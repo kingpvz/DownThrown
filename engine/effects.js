@@ -12,7 +12,7 @@ import { carrier, setAttr, attrWouldChange } from "./attributes.js";
 export const PREV = "?";
 
 // The events a card can have in its `event: { ... }` (names and texts: loc/en_us/events.js).
-export const EVENT_NAMES = ["play", "death", "destroy", "replace", "hurt", "damage", "fast", "slow", "start", "end"];
+export const EVENT_NAMES = ["play", "death", "destroy", "replace", "hurt", "damage", "fast", "slow", "start", "end", "before", "after"];
 
 const MAX_DEPTH = 50;   // effects that trigger effects that trigger effects... a loop gets stopped here
 

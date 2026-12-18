@@ -57,6 +57,12 @@ export const card = {
         event: { start: [["draw"]], end: [["draw"]] },
         power: [["draw", 4]]
     },
+    trickster: {
+        cost: 4, rare: 2, class: 'crazy', type: 0,
+        atk: 3, spd: 10, hp: 3, eq: 2, core: '', attr: [],
+        event: { before: [["dmg", "troop:oe", 3]], fast: [["heal", "this", 3]], after: [["buff", "this", 1, 1, 0]] }, // before fighting in this lane: damage the opponent's troop here (if there is one ofc) for 3; when faster: heals for 3; after fighting in this lane: +1atk +1spd
+        power: [["attack", "this", 3]] //this will attack in this lane three times (bonus attacks, fast/slow events still occur after every one of these bonus attacks)
+    },
 
     // TRICKS
     drawer: {

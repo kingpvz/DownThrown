@@ -7,5 +7,7 @@ export const loc = {
     fast: { name: "When Overcoming", desc: "This event occurs when, during combat, this has a greater speed than the attacked troop." },
     slow: { name: "When Overcame", desc: "This event occurs when, during combat, this has a lesser speed than the attacked troop." },
     start: { name: "Start of Turn" },
-    end: { name: "End of Turn" }
+    end: { name: "End of Turn" },
+    before: { name:"Before Fighting Here"},
+    after: {name: "After Fighting Here"}
 };
