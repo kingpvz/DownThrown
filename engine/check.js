@@ -3,14 +3,15 @@
 //   1. the data: unknown fields, events, effects, targets and attributes
 //   2. every ability (events, power, act) is run once in a throwaway game, to see that nothing crashes
 //   3. the order of events (turn events, fights, before / after) and how bonus attacks work
+//   4. stunned troops
 // Open engine/check.html through your local server (python -m http.server) and read the page.
 // When you add a new kind of field to cards (evo, const, ...), add it to KNOWN_FIELDS below.
 
 import { card as CARDS } from "../cards/db.js";
 import { createGame, startGame, endPhase } from "./engine.js";
-import { runEffects, EVENT_NAMES, EFFECT_NAMES } from "./effects.js";
+import { runEffects, wouldDoSomething, EVENT_NAMES, EFFECT_NAMES } from "./effects.js";
 import { makeInstance } from "./state.js";
-import { validateAttributes } from "./attributes.js";
+import { validateAttributes, setAttr, hasAttr } from "./attributes.js";
 import { poolOf } from "./rules.js";
 
 const KNOWN_FIELDS = ["cost", "rare", "class", "type", "target", "fixedCost", "weight", "pool",
@@ -287,6 +288,116 @@ expectLog("bonus attack, tie", bonus(striker(3), wall(3), 1).log, "atk damage, d
     card: { event: { fast: [["dmg", "*:oe", 99]], slow: [], damage: [], hurt: [], destroy: [], death: [] } } };
   expectLog("bonus attack, killed by an event", bonus(striker(1), eventKiller, 1).log,
     "def fast, atk slow, atk damage, def hurt, def destroy, atk death");
+}
+
+// ---- 4. stunned troops ---------------------------------------------------------
+// A stunned troop that would attack does nothing and wakes up instead. The other troop still hits it
+// (its events happen as normal). Both stunned: before, both wake up, after. A stunned troop in hand
+// is still stunned once it's played.
+
+// The "stun" effect: board and hand, never stacked, and a card whose only effect is stunning an
+// already stunned troop can't be played.
+{
+  const game = freshGame();
+  const inHand = game.players[0].hand.find(c => c.type === 0);
+  const onBoard = place(game, mainTroops[0], 1, 0);
+  const ctx = target => ({ owner: 0, self: inHand, lane: 0, target });
+  if (!wouldDoSomething(game, [["stun", "target"]], ctx(inHand))) bad("stun", "stunning a troop in hand should count as doing something");
+  runEffects(game, [["stun", "target"]], ctx(inHand));
+  runEffects(game, [["stun", "target"]], ctx(onBoard));
+  if (!hasAttr(game, inHand, "stunned")) bad("stun", "a troop in hand wasn't stunned");
+  if (!hasAttr(game, onBoard, "stunned")) bad("stun", "a troop on the board wasn't stunned");
+  runEffects(game, [["stun", "target"]], ctx(onBoard));
+  if (onBoard.attr.filter(a => a === "stunned").length !== 1) bad("stun", `stunned twice: attr is [${onBoard.attr}]`);
+  if (wouldDoSomething(game, [["stun", "target"]], ctx(onBoard))) bad("stun", "stunning an already stunned troop should count as doing nothing");
+  runEffects(game, [["stun", "target"]], ctx({ crystal: 1 }));   // crystals just can't be stunned: no crash, no attribute
+  if (game.players[1].attr?.includes("stunned")) bad("stun", "a crystal was stunned");
+}
+
+// "stunned" can't be on a card's own data.
+if (validateAttributes({ x: { attr: ["stunned"] } }).length !== 1) bad("stun", "validateAttributes should reject a card that starts stunned");
+
+// A stunned attacker: the defender's troop still hits it, the attacker deals nothing and wakes up.
+{
+  const { game, from, atkTroop, defTroop } = setupDuel(lives(7), lives(2), withLaneEvents);
+  setAttr(game, atkTroop, "stunned");
+  endPhase(game); endPhase(game); endPhase(game);
+  expectLog("stunned attacker", eventLog(game, from),
+    "atk before, def before, atk fast, def slow, def damage, atk hurt, atk after, def after");
+  if (defTroop.hp !== 20 || atkTroop.hp !== 19) bad("stunned fight", `hp is ${atkTroop.hp} / ${defTroop.hp}, expected 19 / 20`);
+  if (hasAttr(game, atkTroop, "stunned")) bad("stunned fight", "the attacker is still stunned");
+}
+
+// A stunned defender: same thing the other way around.
+{
+  const { game, from, atkTroop, defTroop } = setupDuel(lives(7), lives(2), withLaneEvents);
+  setAttr(game, defTroop, "stunned");
+  endPhase(game); endPhase(game); endPhase(game);
+  expectLog("stunned defender", eventLog(game, from),
+    "atk before, def before, atk fast, def slow, atk damage, def hurt, atk after, def after");
+  if (defTroop.hp !== 19 || atkTroop.hp !== 20) bad("stunned fight", `hp is ${atkTroop.hp} / ${defTroop.hp}, expected 20 / 19`);
+  if (hasAttr(game, defTroop, "stunned")) bad("stunned fight", "the defender is still stunned");
+}
+
+// Both stunned: before, both wake up, after. Nothing in between.
+{
+  const { game, from, atkTroop, defTroop } = setupDuel(lives(7), lives(2), withLaneEvents);
+  setAttr(game, atkTroop, "stunned");
+  setAttr(game, defTroop, "stunned");
+  endPhase(game); endPhase(game); endPhase(game);
+  expectLog("both stunned", eventLog(game, from), "atk before, def before, atk after, def after");
+  if (defTroop.hp !== 20 || atkTroop.hp !== 20) bad("stunned fight", `hp is ${atkTroop.hp} / ${defTroop.hp}, expected 20 / 20`);
+  if (hasAttr(game, atkTroop, "stunned") || hasAttr(game, defTroop, "stunned")) bad("stunned fight", "a troop is still stunned");
+}
+
+// A stunned troop can still be killed by the other one, and its hurt / death events (and the
+// other one's destroy) happen as normal.
+expectLog("stunned troop dies", (() => {
+  const { game, from, atkTroop } = setupDuel(dies(7), dies(2));
+  setAttr(game, atkTroop, "stunned");
+  endPhase(game); endPhase(game); endPhase(game);
+  return eventLog(game, from);
+})(), "atk fast, def slow, def damage, atk hurt, atk death, def destroy");
+
+// A lone stunned troop doesn't hit the crystal, and wakes up.
+{
+  const game = freshGame();
+  const A = game.attacker;
+  const troop = place(game, mainTroops[0], A, 1, { atk: 3 });
+  setAttr(game, troop, "stunned");
+  const crystalBefore = game.players[1 - A].hp;
+  endPhase(game); endPhase(game); endPhase(game);
+  if (game.players[1 - A].hp !== crystalBefore) bad("stunned troop", `a lone stunned troop hit the crystal (${game.players[1 - A].hp} hp, expected ${crystalBefore})`);
+  if (hasAttr(game, troop, "stunned")) bad("stunned troop", "the lone troop is still stunned");
+}
+
+// Bonus attacks: the first one of a stunned troop only wakes it up, the next ones are normal.
+{
+  const s = setupDuel(striker(5), wall(1), withLaneEvents);
+  setAttr(s.game, s.atkTroop, "stunned");
+  runEffects(s.game, [["attack", "this", 2]], { owner: s.A, self: s.atkTroop, lane: 0 });
+  expectLog("stunned bonus attack", eventLog(s.game, s.from), "atk fast, def slow, atk damage, def hurt");
+  if (s.defTroop.hp !== 8) bad("stunned bonus attack", `the enemy has ${s.defTroop.hp} hp, expected 8 (only the second attack lands)`);
+  if (hasAttr(s.game, s.atkTroop, "stunned")) bad("stunned bonus attack", "the troop is still stunned");
+}
+
+// A bonus attack against a stunned troop: it didn't attack, so it stays stunned.
+{
+  const s = setupDuel(striker(5), wall(1), withLaneEvents);
+  setAttr(s.game, s.defTroop, "stunned");
+  runEffects(s.game, [["attack", "this", 1]], { owner: s.A, self: s.atkTroop, lane: 0 });
+  if (!hasAttr(s.game, s.defTroop, "stunned")) bad("stunned bonus attack", "a troop that was only attacked lost its stun");
+  if (s.defTroop.hp !== 8) bad("stunned bonus attack", `the enemy has ${s.defTroop.hp} hp, expected 8`);
+}
+
+// A stunned troop making a bonus attack in a lane with no enemy troop doesn't hit the crystal either.
+{
+  const game = freshGame();
+  const A = game.attacker;
+  const troop = place(game, mainTroops[0], A, 1, { atk: 3 });
+  setAttr(game, troop, "stunned");
+  runEffects(game, [["attack", "this", 2]], { owner: A, self: troop, lane: 1 });
+  if (game.players[1 - A].hp !== 17) bad("stunned bonus attack", `the crystal has ${game.players[1 - A].hp} hp, expected 17 (one wake-up, one hit)`);
 }
 
 // ---- the result ---------------------------------------------------------------

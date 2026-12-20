@@ -12,10 +12,13 @@ import { floor0 } from "./state.js";
 // param: false -> takes none ("pierce")
 // on: "source" | "target" -> which side has to carry it for its hooks to count (default: either).
 //   armor protects whoever carries it (target); pierce works for whoever deals the damage (source).
+// noStart: true -> the attribute only ever appears during a game (given by an effect). A card's own
+//   data may never list it; validateAttributes reports it. ("stunned")
 // prepare(ctx, attr) and modify(ctx, attr) are optional hooks used by dealDamage (damage.js):
 //   prepare: runs first on every attribute of the source and the target; sets flags
 //   modify:  runs second; changes ctx.amount
 // ctx = { state, source, target, amount, pierce }
+// An attribute with no hooks (like "stunned") is read by the combat code in effects.js instead.
 export const ATTRS = {
     armor: {
         param: true,
@@ -23,6 +26,9 @@ export const ATTRS = {
         modify(ctx, a) { if (!ctx.pierce) ctx.amount = floor0(ctx.amount - a.n); },
     },
     pierce: { param: false, on: "source", prepare(ctx) { ctx.pierce = true; } },
+    // The next time this troop would attack (a fight or a bonus attack) it does nothing and loses
+    // the attribute instead. Given by the "stun" effect; troops in hand can have it too.
+    stunned: { param: false, noStart: true },
 };
 
 // ---- parsing -----------------------------------------------------------------
@@ -47,6 +53,7 @@ export function validateAttributes(cards) {
                 const { name, n } = parseAttr(text);
                 if (ATTRS[name].param && !(Number.isFinite(n) && n >= 0)) problems.push(`${id}: "${text}" needs a number`);
                 if (!ATTRS[name].param && n !== undefined) problems.push(`${id}: "${text}" takes no parameter`);
+                if (ATTRS[name].noStart) problems.push(`${id}: "${name}" can't be on a card, it only comes from effects during a game`);
                 if (seen.has(name)) problems.push(`${id}: "${name}" appears twice`);
                 seen.add(name);
             } catch (e) {
@@ -106,5 +113,11 @@ export function attrWouldChange(state, thing, text, how = "max") {
 
 export function setAttr(state, thing, text, how = "max") {
     thing.attr = merge(attrList(state, thing), text, how);
+    return thing;
+}
+
+// Takes an attribute away (by name, whatever its parameter). Does nothing if it isn't there.
+export function removeAttr(state, thing, name) {
+    thing.attr = attrList(state, thing).filter(s => parseAttr(s).name !== name);
     return thing;
 }

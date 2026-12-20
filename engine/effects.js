@@ -12,7 +12,7 @@
 import { START_HP, MAX_HAND } from "./rules.js";
 import { makeInstance, drawCard, addToHand, retire, floor0, log, turnOrder } from "./state.js";
 import { dealDamage } from "./damage.js";
-import { carrier, setAttr, attrWouldChange } from "./attributes.js";
+import { carrier, setAttr, removeAttr, hasAttr, attrWouldChange } from "./attributes.js";
 
 export const PREV = "?";
 
@@ -98,8 +98,18 @@ function fightEvent(state, lane, troop, name, target) {
     troopEvent(state, troop, name, target);
 }
 
+// A stunned troop that was about to attack does nothing instead, and wakes up.
+// (Called at the moment of the attack, before anything else of that attack happens, so a stun that
+// an event applies DURING the fight is kept for the next attack.)
+function unstun(state, troop, lane) {
+    removeAttr(state, troop, "stunned");
+    log(state, `lane ${lane}: ${troop.cardId} (player ${troop.owner}) is stunned and doesn't attack`);
+}
+
 // A troop hits the enemy crystal (its lane has no enemy troop).
+// A stunned troop doesn't: it wakes up instead.
 export function strikeCrystal(state, troop, lane) {
+    if (hasAttr(state, troop, "stunned")) return unstun(state, troop, lane);
     const def = 1 - troop.owner;
     const crystal = { crystal: def };
     const { dealt } = dealDamage(state, crystal, troop.atk, troop);
@@ -111,6 +121,14 @@ export function strikeCrystal(state, troop, lane) {
 // fight, the troop making a bonus attack otherwise), d = the troop it fights.
 // counter: true  = a normal fight, both troops strike
 //          false = a bonus attack, only a strikes (d's fast / slow events still happen)
+//
+// Stunned troops: every troop that would strike but is stunned doesn't, and wakes up instead
+// (in a normal fight that can be both troops, in a bonus attack only a: d wasn't going to strike,
+// so it stays stunned). The rest of the fight goes on as usual: the other troop's strike lands, and
+// all events (fast / slow / damage / hurt / destroy / death) work as normal, only a stunned troop
+// deals no damage, so it has no "damage" event and its opponent no "hurt" event from it.
+// If nobody would strike at all (both stunned, or a stunned troop making a bonus attack) the
+// fight doesn't happen: the stunned troops just wake up, and no event runs, not even fast / slow.
 //
 // F is the one that was faster BEFORE the fight (a on a tie) and S is the other one.
 // Speed changes during the fight don't matter. The order:
@@ -124,9 +142,14 @@ export function strikeCrystal(state, troop, lane) {
 // "destroy" only goes to the troop that caused the kill: its strike took the last hp, or one
 // of its own events did. A troop that killed itself (or died to something else) has no killer.
 export function exchange(state, lane, a, d, { counter = true } = {}) {
+    // Who was going to strike but is stunned? They wake up now.
+    const skipping = (counter ? [a, d] : [a]).filter(t => hasAttr(state, t, "stunned"));
+    for (const t of skipping) unstun(state, t, lane);
+    if (skipping.includes(a) && (!counter || skipping.includes(d))) return;   // nobody strikes: no fight
+
     const tie = a.spd === d.spd;                        // speed is read once, before the strikes
     const [f, s] = d.spd > a.spd ? [d, a] : [a, d];
-    const strikes = troop => counter || troop === a;
+    const strikes = troop => !skipping.includes(troop) && (counter || troop === a);
     const fDealt = strikes(f) ? dealDamage(state, s, f.atk, f).dealt : 0;
     const sDealt = strikes(s) ? dealDamage(state, f, s.atk, s).dealt : 0;
 
@@ -159,6 +182,7 @@ export function exchange(state, lane, a, d, { counter = true } = {}) {
 // A bonus attack: the troop fights in its current lane like it normally would (same speed
 // comparison, same events), except that the enemy troop there doesn't strike back, and the
 // lane's "before" / "after" events don't happen. With no enemy troop it hits the crystal.
+// A stunned troop does nothing (it just wakes up), and that counts as the bonus attack.
 // Returns false (and does nothing) if the troop is not on the board or is already dead.
 export function bonusAttack(state, troop) {
     if (!isOnBoard(state, troop) || troop.hp <= 0) return false;
@@ -259,6 +283,7 @@ const EFFECTS = {
     // ["tf", target, spec]: turns a troop on the board into a random troop that matches spec
     // ("*" = any). The old card is not discarded (it didn't die, it changed), and the new troop
     // reaches the board in the same lane, so its play event runs. Returns the new troop(s).
+    // The new troop is a fresh instance, so a stun on the old one doesn't carry over.
     tf(state, ctx, target, spec = "*") {
         const made = [];
         for (const t of resolveTargets(state, target, ctx).filter(t => isOnBoard(state, t))) {
@@ -307,6 +332,16 @@ const EFFECTS = {
         return targets;
     },
 
+    // ["stun", target]: the troop(s) skip their next attack (a fight or a bonus attack) and wake up
+    // instead (see exchange and strikeCrystal). Works on troops on the board AND in hand (a stunned
+    // troop in hand is still stunned when it's played). Crystals can't be stunned. Stunning a troop
+    // that is already stunned does nothing: it is not stacked.
+    stun(state, ctx, target) {
+        const troops = resolveTargets(state, target, ctx).filter(t => t.type === 0);
+        for (const t of troops) setAttr(state, t, "stunned");
+        return troops;
+    },
+
     // ["heal", target, amount]: a troop on the board or a crystal; never above max health
     heal(state, ctx, target, amount) {
         const targets = resolveTargets(state, target, ctx).filter(t => hittable(state, t));
@@ -334,6 +369,7 @@ const EFFECTS = {
     // default) in their current lane (see bonusAttack above). Each one is a full attack with its
     // fast / slow / damage / hurt / destroy / death events, but the enemy troop doesn't strike back
     // and "before" / "after" don't happen. A troop that dies or leaves the board stops attacking.
+    // A stunned troop's first bonus attack only wakes it up; the ones after it are normal.
     attack(state, ctx, target, amount = 1) {
         if (!Number.isInteger(amount) || amount < 0) throw new Error(`attack: the amount must be a whole number of 0 or more, got ${amount}`);
         const troops = resolveTargets(state, target, ctx).filter(t => isOnBoard(state, t));
@@ -377,6 +413,9 @@ const USEFUL = {
     attribute: (state, ctx, target, attr, how = "max") =>
         resolveTargets(state, target, ctx, true).filter(t => t.crystal !== undefined || t.type === 0)
             .some(t => attrWouldChange(state, carrier(state, t), attr, how)),
+    // only a troop that isn't stunned yet can be stunned
+    stun: (state, ctx, target) =>
+        resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t => attrWouldChange(state, t, "stunned")),
     heal: (state, ctx, target, amount) => amount > 0 && resolveTargets(state, target, ctx, true).some(t =>
         t.crystal !== undefined ? state.players[t.crystal].hp < START_HP : isOnBoard(state, t) && t.hp < t.maxHp),
     powerup: (state, ctx, target) => resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t =>
