@@ -127,8 +127,10 @@ export function strikeCrystal(state, troop, lane) {
 // so it stays stunned). The rest of the fight goes on as usual: the other troop's strike lands, and
 // all events (fast / slow / damage / hurt / destroy / death) work as normal, only a stunned troop
 // deals no damage, so it has no "damage" event and its opponent no "hurt" event from it.
-// If nobody would strike at all (both stunned, or a stunned troop making a bonus attack) the
-// fight doesn't happen: the stunned troops just wake up, and no event runs, not even fast / slow.
+// fast / slow come from combat itself: a troop gets them when it attacks or is attacked, so a
+// stunned troop that gets attacked still has them, and so does the troop attacking it.
+// If nobody attacks at all (both stunned, or a stunned troop making a bonus attack) the
+// fight doesn't happen: the stunned troops just wake up, and no event runs.
 //
 // F is the one that was faster BEFORE the fight (a on a tie) and S is the other one.
 // Speed changes during the fight don't matter. The order:
@@ -166,6 +168,8 @@ export function exchange(state, lane, a, d, { counter = true } = {}) {
         fightEvent(state, lane, troop, name, other);
         if (wasAlive) credit(troop, other);
     };
+    // fast / slow fire for a troop that attacks AND for a troop that is attacked (once per fight), so
+    // both fire even if one of the two is stunned. (If neither attacks we returned above.)
     if (!tie) { fire(f, "fast"); fire(s, "slow"); }
     if (fDealt > 0) fire(f, "damage");
     if (sDealt > 0) fire(s, "damage");
