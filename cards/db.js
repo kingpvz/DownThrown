@@ -72,6 +72,10 @@ export const card = {
     radiocandy: {
         cost: 2, rare: 1, class: 'monster food', type: 1, target: 'troop:s',
         act: [["buff", "target", 2, 2, 3]]
+    },
+    electricshock: {
+        cost: 0, rare: 1, class: 'elem', type: 1, target: 'troop:o',
+        act: [["stun", "target"]] //stun an opponent's troop
     }
 
     // CORE EQUIPMENT
