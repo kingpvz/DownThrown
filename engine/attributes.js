@@ -2,6 +2,7 @@
 // Attributes are strings written "NAME" or "NAME PARAM", e.g. "armor 1".
 // Anything can carry them: a troop instance (troop.attr), a crystal (players[p].attr),
 // or a card's own data (card.attr, which is how a trick gets e.g. armor piercing).
+// Areas add some on top while a troop is in their lane (troop.areaAttr, see areas.js).
 // A carrier can't have the same attribute twice. Nothing here ever changes an array in
 // place: a carrier's attr is always replaced by a new array, so card data stays untouched.
 
@@ -13,7 +14,7 @@ import { floor0 } from "./state.js";
 // on: "source" | "target" -> which side has to carry it for its hooks to count (default: either).
 //   armor protects whoever carries it (target); pierce works for whoever deals the damage (source).
 // noStart: true -> the attribute only ever appears during a game (given by an effect). A card's own
-//   data may never list it; validateAttributes reports it. ("stunned")
+//   data may never list it; validateAttributes reports it. Areas can't grant it either. ("stunned")
 // prepare(ctx, attr) and modify(ctx, attr) are optional hooks used by dealDamage (damage.js):
 //   prepare: runs first on every attribute of the source and the target; sets flags
 //   modify:  runs second; changes ctx.amount
@@ -69,11 +70,18 @@ export function validateAttributes(cards) {
 // The thing that holds the attributes: a troop (or any card instance), or the player for { crystal: p }.
 export const carrier = (state, target) => (target.crystal !== undefined ? state.players[target.crystal] : target);
 
-// The attribute strings that currently apply to a carrier. An instance that has no attr of its own
-// (e.g. a trick that was never given any) uses its card's data.
+// A carrier's own attributes. An instance that has no attr of its own (e.g. a trick that was
+// never given any) uses its card's data.
+const ownList = (state, thing) => thing.attr ?? state.cards[thing.cardId]?.attr ?? [];
+
+// Puts what an area grants on top of a list.
+const withArea = (thing, list) =>
+    (thing.areaAttr ?? []).reduce((result, [text, how = "max"]) => merge(result, text, how), list);
+
+// The attribute strings that currently apply to a carrier (its own plus the area's).
 export function attrList(state, thing) {
     if (!thing) return [];
-    return thing.attr ?? state.cards[thing.cardId]?.attr ?? [];
+    return withArea(thing, ownList(state, thing));
 }
 
 export const getAttr = (state, thing, name) =>
@@ -107,17 +115,18 @@ function merge(list, text, how) {
 // Would giving this attribute change anything? (for wouldDoSomething)
 export function attrWouldChange(state, thing, text, how = "max") {
     const before = attrList(state, thing);
-    const after = merge(before, text, how);
+    const after = withArea(thing, merge(ownList(state, thing), text, how));
     return after.length !== before.length || after.some((s, i) => s !== before[i]);
 }
 
+// Both of these change only the carrier's own attributes, never what an area grants.
 export function setAttr(state, thing, text, how = "max") {
-    thing.attr = merge(attrList(state, thing), text, how);
+    thing.attr = merge(ownList(state, thing), text, how);
     return thing;
 }
 
 // Takes an attribute away (by name, whatever its parameter). Does nothing if it isn't there.
 export function removeAttr(state, thing, name) {
-    thing.attr = attrList(state, thing).filter(s => parseAttr(s).name !== name);
+    thing.attr = ownList(state, thing).filter(s => parseAttr(s).name !== name);
     return thing;
 }

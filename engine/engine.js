@@ -2,9 +2,10 @@
 // Turns, phases, playing cards and combat. The page never changes the state
 // directly: it calls these functions and then draws whatever state results.
 
-import { LANES, DRAW_PER_TURN, POWERUP_TURNS, costOf } from "./rules.js";
+import { LANES, DRAW_PER_TURN, POWERUP_TURNS, AREA, costOf } from "./rules.js";
 import { drawCard, giveToken, flushPending, retire, floor0, log, turnOrder } from "./state.js";
 import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal } from "./effects.js";
+import { refreshAreaEffects } from "./areas.js";
 
 export { createGame, mulligan } from "./state.js";
 export { validateDeck } from "./deck.js";
@@ -100,8 +101,9 @@ function canPlay(state, p, base) {
 
 // "troop:s" -> { kind: "troop", who: "s" }   (who: s = mine, o = opponent's, a = either)
 // "" or missing -> null (no target, can be played anywhere)
+// An area's target is an object (its effects), not something the player picks -> null.
 function parseTarget(text) {
-  if (!text) return null;
+  if (!text || typeof text !== "string") return null;
   const [kind, who = "a"] = text.split(":");
   return { kind, who };
 }
@@ -121,10 +123,14 @@ function checkPlay(state, p, inst, choice = {}) {
   if (!canPlay(state, p, base)) return fail(`${inst.cardId} can't be played in this phase`);
   const cost = playCost(state, p, base, inst.cardId);
   if (cost > player.money) return fail("not enough money");
-  if (base.type >= 3) return fail("equipment isn't implemented yet");
+  if (base.type === 2 || base.type === 3) return fail("equipment isn't implemented yet");
 
-  if ((base.type === 0 || base.type === 2) && !validLane(lane)) return fail("pick a lane");
+  if ((base.type === 0 || base.type === AREA) && !validLane(lane)) return fail("pick a lane");
   if (base.type === 0 && state.lanes[lane].troops[p]) return fail("you already have a troop in that lane");
+  if (base.type === AREA) {
+    const old = state.lanes[lane].area;
+    if (old?.owner === p && old.cardId === inst.cardId) return fail("you already have that area there");
+  }
 
   let target;
   const wanted = parseTarget(base.target);
@@ -171,7 +177,7 @@ export function legalChoices(state, p, instanceId) {
   const owners = !wanted || wanted.who === "a" ? [0, 1] : [wanted.who === "s" ? p : 1 - p];
 
   let options;
-  if (base.type === 0 || base.type === 2) options = lanes.map(lane => ({ lane }));
+  if (base.type === 0 || base.type === AREA) options = lanes.map(lane => ({ lane }));
   else if (!wanted) options = [{}];
   else if (wanted.kind === "troop") options = owners.flatMap(player => lanes.map(lane => ({ lane, player })));
   else options = owners.map(player => ({ player }));
@@ -203,14 +209,16 @@ export function playCard(state, p, instanceId, choice = {}) {
   } else if (base.type === 1) {                           // trick
     runEffects(state, base.act, ctx);
     retire(state, inst);
-  } else if (base.type === 2) {                           // area (replaces the old one)
-    const old = state.lanes[lane].area;
-    if (old) {
-      retire(state, old);
-      runEffects(state, state.cards[old.cardId].event?.replace, { owner: old.owner, self: old, lane });
-    }
-    state.lanes[lane].area = inst;
-    runEffects(state, base.event?.play, ctx);
+  } else if (base.type === AREA) {                        // area (replaces the old one)
+    const here = state.lanes[lane];
+    const old = here.area;
+    if (old) retire(state, old);
+    inst.lane = lane;
+    here.area = inst;
+    refreshAreaEffects(state);      // old effects off and new ones on, as ONE change
+    cleanup(state);           // only now the death check
+    if (old) runEffects(state, state.cards[old.cardId].event?.replace, { owner: old.owner, self: old, lane });
+    if (here.area === inst) runEffects(state, base.event?.play, ctx);
   }
 
   cleanup(state);

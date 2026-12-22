@@ -9,10 +9,11 @@
 // two need each other. Keeping them in one module means there is no circular import.
 // engine.js (the normal fight) uses the very same functions, so there is one set of combat rules.
 
-import { START_HP, MAX_HAND } from "./rules.js";
+import { START_HP, MAX_HAND, AREA } from "./rules.js";
 import { makeInstance, drawCard, addToHand, retire, floor0, log, turnOrder } from "./state.js";
 import { dealDamage } from "./damage.js";
 import { carrier, setAttr, removeAttr, hasAttr, attrWouldChange } from "./attributes.js";
+import { refreshAreaEffects, stripAreaEffects } from "./areas.js";
 
 export const PREV = "?";
 
@@ -27,7 +28,10 @@ export function runEffects(state, effects, ctx) {
     state.depth = (state.depth ?? 0) + 1;
     try {
         if (state.depth > MAX_DEPTH) throw new Error("effects are nested too deep (an event that keeps triggering itself?)");
-        for (const node of effects ?? []) evaluate(state, node, ctx);
+        for (const node of effects ?? []) {
+            evaluate(state, node, ctx);
+            refreshAreaEffects(state);          // area effects keep applying to whatever just changed
+        }
     } finally {
         state.depth--;
     }
@@ -40,6 +44,7 @@ export function runEffects(state, effects, ctx) {
 export function enterBoard(state, troop, lane) {
     state.lanes[lane].troops[troop.owner] = troop;
     troop.lane = lane;
+    refreshAreaEffects(state);
     runEffects(state, state.cards[troop.cardId].event?.play, { owner: troop.owner, self: troop, lane });
 }
 
@@ -48,8 +53,23 @@ export function removeTroop(state, troop, how = "die") {
     const slots = state.lanes[troop.lane].troops;
     if (slots[troop.owner] !== troop) return false;
     slots[troop.owner] = null;
+    stripAreaEffects(troop);
     if (how !== "transform") retire(state, troop);
     if (how === "die") log(state, `${troop.cardId} (player ${troop.owner}) is destroyed`);
+    return true;
+}
+
+// Removes an area other than by replacing it (that is done in playCard).
+//   "destroy" - goes to the discard pile (or out of the game), its death event runs
+//   "bounce"  - only leaves the lane; whoever calls this decides where the card goes
+// Neither runs the "replace" event.
+export function removeArea(state, lane, how = "destroy") {
+    const area = state.lanes[lane].area;
+    if (!area) return false;
+    state.lanes[lane].area = null;
+    if (how === "destroy") retire(state, area);
+    refreshAreaEffects(state);
+    if (how === "destroy") runEffects(state, state.cards[area.cardId].event?.death, { owner: area.owner, self: area, lane });
     return true;
 }
 
@@ -57,16 +77,26 @@ export function removeTroop(state, troop, how = "die") {
 //   "die"       - killed (hp 0 or less, a kill effect...): goes to the discard pile, death event runs
 //   "evolve"    - replaced by an evolution: goes to the discard pile, but NO death event
 //   "transform" - turned into another card: not discarded at all, the card just changed
-export function leaveBoard(state, troop, how = "die", killer = null) {
+// troop.killedBy (a troop or an area) gets its "destroy" event first. An area that has
+// left its lane in the meantime gets nothing.
+export function leaveBoard(state, troop, how = "die") {
     if (!removeTroop(state, troop, how)) return false;
     if (how === "die") {
-        const lane = troop.lane;
-        runEffects(state, state.cards[troop.cardId].event?.death, { owner: troop.owner, self: troop, lane });
-        if (killer) {
-            runEffects(state, state.cards[killer.cardId].event?.destroy, { owner: killer.owner, self: killer, lane, target: troop });
+        const killer = troop.killedBy;
+        if (killer && (killer.type !== AREA || state.lanes[killer.lane].area === killer)) {
+            runEffects(state, state.cards[killer.cardId].event?.destroy, { owner: killer.owner, self: killer, lane: killer.lane, target: troop });
         }
+        runEffects(state, state.cards[troop.cardId].event?.death, { owner: troop.owner, self: troop, lane: troop.lane });
     }
     return true;
+}
+
+// Remembers who killed a troop on the board with an effect (tricks have no "destroy" event,
+// and a troop that kills itself has no killer).
+function creditKill(ctx, victim) {
+    const source = ctx.self;
+    if (victim.type !== 0 || victim.lane === null || victim.hp > 0 || victim === source) return;
+    if (source && (source.type === 0 || source.type === AREA)) victim.killedBy ??= source;
 }
 
 // Runs one of a troop's events.
@@ -75,13 +105,14 @@ export function troopEvent(state, troop, name, target) {
 }
 
 // After damage went through (dealt > 0): the source's "damage" event (target = whatever it
-// damaged) and the victim's "hurt" event (target = whatever hurt it). Only troops have events;
-// a trick or a crystal just takes part. These events run even when the troop they belong to
-// was just killed (hp 0 = dead already): what they do to OTHER troops still happens, while
-// anything aimed at a dead troop is skipped (see resolveTargets), so nothing can be revived.
+// damaged) and the victim's "hurt" event (target = whatever hurt it). Troops and areas have
+// "damage", only troops have "hurt"; a trick or a crystal just takes part. These events run even
+// when the troop they belong to was just killed (hp 0 = dead already): what they do to OTHER
+// troops still happens, while anything aimed at a dead troop is skipped (see resolveTargets),
+// so nothing can be revived.
 export function damageEvents(state, source, victim, dealt) {
     if (dealt <= 0) return;
-    if (source && source.type === 0) {
+    if (source && (source.type === 0 || source.type === AREA)) {
         runEffects(state, state.cards[source.cardId].event?.damage, { owner: source.owner, self: source, lane: source.lane, target: victim });
     }
     if (victim.type === 0) {
@@ -311,6 +342,7 @@ const EFFECTS = {
             t.spd = floor0(t.spd + spd);
             t.hp = floor0(t.hp + hp);           // hp 0 means destroyed (the cleanup after the effect handles it)
             t.maxHp = floor0(t.maxHp + hp);     // an hp buff changes both current and max hp
+            creditKill(ctx, t);
         }
         return troops;
     },
@@ -323,6 +355,7 @@ const EFFECTS = {
         // Everyone takes the damage first, and only then do events run. A troop this kills is
         // already dead when the others' events run, so those can't buff it back to life.
         const results = targets.map(t => dealDamage(state, t, amount, ctx.self));
+        targets.forEach(t => creditKill(ctx, t));
         targets.forEach((t, i) => damageEvents(state, ctx.self, t, results[i].dealt));
         return targets;
     },

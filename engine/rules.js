@@ -12,6 +12,7 @@ export const MAX_COPIES = 4;
 export const HYPERS_PER_DECK = 4;   // 3 basic + 1 ultimate; a game always needs exactly this many
 export const HYPER_BASIC = 8;        // rarity of a basic hyperpower
 export const HYPER_ULTIMATE = 9;     // rarity of an ultimate hyperpower
+export const AREA = 4;               // card type of an area (2 and 3 are equipment)
 
 // How likely a card is to be picked by "conjure" (relative to a normal card's 1).
 // Tweak these as playtesters report. A card can override its own with `weight`.

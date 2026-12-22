@@ -4,18 +4,20 @@
 //   2. every ability (events, power, act) is run once in a throwaway game, to see that nothing crashes
 //   3. the order of events (turn events, fights, before / after) and how bonus attacks work
 //   4. stunned troops
+//   5. areas and who gets the "destroy" credit
 // Open engine/check.html through your local server (python -m http.server) and read the page.
 // When you add a new kind of field to cards (evo, const, ...), add it to KNOWN_FIELDS below.
 
 import { card as CARDS } from "../cards/db.js";
-import { createGame, startGame, endPhase } from "./engine.js";
-import { runEffects, wouldDoSomething, EVENT_NAMES, EFFECT_NAMES } from "./effects.js";
+import { createGame, startGame, endPhase, playCard } from "./engine.js";
+import { runEffects, wouldDoSomething, removeArea, EVENT_NAMES, EFFECT_NAMES } from "./effects.js";
 import { makeInstance } from "./state.js";
-import { validateAttributes, setAttr, hasAttr } from "./attributes.js";
-import { poolOf } from "./rules.js";
+import { validateAttributes, parseAttr, setAttr, hasAttr, attrList, ATTRS } from "./attributes.js";
+import { refreshAreaEffects } from "./areas.js";
+import { poolOf, AREA } from "./rules.js";
 
 const KNOWN_FIELDS = ["cost", "rare", "class", "type", "target", "fixedCost", "weight", "pool",
-                      "atk", "spd", "hp", "eq", "core", "attr", "event", "power", "act"];
+                      "atk", "spd", "hp", "eq", "aura", "attr", "event", "power", "act"];
 const problems = [];
 const bad = (id, text) => problems.push(`${id}: ${text}`);
 
@@ -29,6 +31,20 @@ function checkNode(id, where, node) {
   const [name, ...args] = typeof node === "string" ? [node] : (Array.isArray(node) ? node : [String(node)]);
   if (!EFFECT_NAMES.includes(name)) bad(id, `${where}: unknown effect "${name}"`);
   for (const arg of args) if (Array.isArray(arg)) checkNode(id, where, arg);
+}
+// An area's target: { self, opp, all }, each a list of "buff" / "attribute" effects on "target".
+function checkAreaTargets(id, effects) {
+  for (const [key, list] of Object.entries(effects)) {
+    if (!["self", "opp", "all"].includes(key)) bad(id, `unknown area target "${key}"`);
+    if (!Array.isArray(list)) { bad(id, `area target "${key}" must be a list of effects`); continue; }
+    for (const [name, on, text] of list) {
+      if (!["buff", "attribute"].includes(name) || on !== "target") bad(id, `area target "${key}" only supports ["buff" or "attribute", "target", ...]`);
+      else if (name === "attribute") {
+        try { if (ATTRS[parseAttr(text).name].noStart) bad(id, `an area can't grant "${text}"`); }
+        catch (e) { bad(id, e.message); }
+      }
+    }
+  }
 }
 
 for (const [id, base] of Object.entries(CARDS)) {
@@ -45,7 +61,8 @@ for (const [id, base] of Object.entries(CARDS)) {
     if (!EVENT_NAMES.includes(name)) bad(id, `unknown event "${name}"`);
     checkEffects(id, `event.${name}`, effects);
   }
-  if (base.target) {
+  if (base.type === AREA) checkAreaTargets(id, base.target ?? {});
+  else if (base.target) {
     const [kind, who = "a"] = base.target.split(":");
     if (!["troop", "crystal"].includes(kind) || !"aso".includes(who)) bad(id, `bad target "${base.target}" (like troop:s, troop:o, crystal:a)`);
   }
@@ -82,7 +99,8 @@ for (const [id, base] of Object.entries(CARDS)) {
       game.lanes[lane].troops[owner] = troop;
       troop.lane = lane;
     }
-    const [kind, who = "a"] = (base.target ?? "").split(":");
+    if (base.type === AREA) { game.lanes[2].area = self; self.lane = 2; }
+    const [kind, who = "a"] = (typeof base.target === "string" ? base.target : "").split(":");
     let target = enemy;                                  // events: the troop on the other side
     if (kind === "troop") target = who === "s" ? friend : enemy;
     if (kind === "crystal") target = { crystal: who === "o" ? 1 : 0 };
@@ -221,7 +239,7 @@ expectLog("before / after, both die", duelLog(dies(2), dies(7), withLaneEvents),
 
 // Areas: their before / after run first in the lane, and even when the lane has no troops at all.
 {
-  const area = { type: 2, cost: 1, rare: 0, class: "", event: { before: [], after: [] } };
+  const area = { type: AREA, cost: 1, rare: 0, class: "", event: { before: [], after: [] } };
   const areaLog = game => game.log.map(line => line.match(/(area|atk|def)dummy .* (\w+) event$/))
     .filter(Boolean).map(m => `${m[1]} ${m[2]}`).join(", ");
 
@@ -398,6 +416,88 @@ expectLog("stunned troop dies", (() => {
   setAttr(game, troop, "stunned");
   runEffects(game, [["attack", "this", 2]], { owner: A, self: troop, lane: 1 });
   if (game.players[1 - A].hp !== 17) bad("stunned bonus attack", `the crystal has ${game.players[1 - A].hp} hp, expected 17 (one wake-up, one hit)`);
+}
+
+// ---- 5. areas -------------------------------------------------------------------
+
+// Plays an area from hand into lane 0 for player p (whatever the phase was).
+function playArea(game, p, id) {
+  game.phase = p === game.attacker ? "attackerRest" : "defenderAny";
+  game.players[p].money = 10;
+  game.players[p].hand.length = 0;
+  const inst = makeInstance(game, id, p);
+  game.players[p].hand.push(inst);
+  const result = playCard(game, p, inst.id, { lane: 0 });
+  if (!result.ok) bad("area", `${id} refused: ${result.error}`);
+  return inst;
+}
+const areaCard = (target, event) => ({ type: AREA, cost: 1, rare: 0, class: "", target, event });
+
+// Meadow replaced by the opponent's meadow: -3 and +1 as one change.
+for (const [hpLeft, survives] of [[2, false], [3, true]]) {
+  const game = freshGame();
+  const A = game.attacker, D = 1 - A;
+  const troop = place(game, mainTroops[0], A, 0);
+  playArea(game, A, "healthymeadow");
+  if (troop.hp !== 4) bad("area", `hp is ${troop.hp}, expected 4`);
+  troop.hp = hpLeft;                                   // damaged
+  playArea(game, D, "healthymeadow");
+  if (Boolean(game.lanes[0].troops[A]) !== survives) bad("area", `a troop with ${hpLeft} hp should ${survives ? "survive" : "die"} in the swap`);
+}
+
+// Armor from an area: added while it is there, the troop's own attributes are untouched.
+{
+  const game = freshGame();
+  game.cards = { ...CARDS, fort: areaCard({ all: [["attribute", "target", "armor 1", "add"]] }) };
+  const troop = place(game, "clinstructor", 0, 0);     // has armor 1 itself
+  playArea(game, game.attacker, "fort");
+  if (attrList(game, troop).join() !== "armor 2") bad("area armor", `attributes are [${attrList(game, troop)}], expected armor 2`);
+  removeArea(game, 0);
+  if (attrList(game, troop).join() !== "armor 1") bad("area armor", `attributes are [${attrList(game, troop)}] after removal, expected armor 1`);
+}
+
+// "destroy" credit. The killer conjures a card when it destroys, so the hand shows it.
+{
+  const reward = { destroy: [["conjure", "id:drawer"]] };
+  const curse = areaCard({ opp: [["buff", "target", 0, 0, -5]] }, reward);
+  const got = (game, p) => game.players[p].hand.some(c => c.cardId === "drawer");
+
+  // the area's own debuff kills
+  let game = freshGame();
+  game.cards = { ...CARDS, curse };
+  let p = game.attacker;
+  place(game, mainTroops[0], 1 - p, 0);
+  playArea(game, p, "curse");
+  if (!got(game, p)) bad("destroy credit", "an area's debuff killed a troop but got no credit");
+
+  // losing a buff kills: nobody gets the credit
+  game = freshGame();
+  game.cards = { ...CARDS, boost: areaCard({ all: [["buff", "target", 0, 0, 3]] }, reward), plain: areaCard({}, reward) };
+  p = game.attacker;
+  const troop = place(game, mainTroops[0], p, 0);
+  playArea(game, p, "boost");
+  troop.hp = 2;
+  playArea(game, 1 - p, "plain");
+  if (got(game, p) || got(game, 1 - p)) bad("destroy credit", "a kill from a removed buff was credited");
+
+  // a troop's "before" event kills
+  game = freshGame();
+  p = game.attacker;
+  game.cards = { ...CARDS, killer: { ...CARDS[mainTroops[0]], event: { before: [["dmg", "*:oe", 99]], ...reward } } };
+  place(game, "killer", p, 0);
+  place(game, mainTroops[0], 1 - p, 0);
+  game.players[p].hand.length = 0;
+  endPhase(game); endPhase(game); endPhase(game);
+  if (!got(game, p)) bad("destroy credit", "a troop's before event killed but got no credit");
+}
+
+// Area effects also apply to a troop that arrives later.
+{
+  const game = freshGame();
+  playArea(game, game.attacker, "healthymeadow");
+  const troop = place(game, mainTroops[0], game.attacker, 0);
+  refreshAreaEffects(game);
+  if (troop.hp !== 4) bad("area", `an arriving troop has ${troop.hp} hp, expected 4`);
 }
 
 // ---- the result ---------------------------------------------------------------
