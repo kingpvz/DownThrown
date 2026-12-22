@@ -76,12 +76,24 @@ export const card = {
     electricshock: {
         cost: 0, rare: 1, class: 'elem', type: 1, target: 'troop:o',
         act: [["stun", "target"]] //stun an opponent's troop
-    }
+    },
 
     // CORE EQUIPMENT
 
     // OTHER EQUIPMENT
 
     // AREAS
+    healthymeadow: {
+        cost: 3, rare: 2, class: 'plant', type: 4,
+        target: {
+            self: [["buff", "target", 0, 0, 2]], //your troops here have +2hp (when the area is replaced (or the troop leaves the lane), the buff is removed)
+            opp: [["buff", "target", 0, -1]], //opponent's troops here have -1spd (but only while they are here)
+            all: [["buff", "target", 0, 0, 1]], //all troops here have +1hp (so in total, your troops here have 3 extra hp and opponent's troops here have -1 speed and +1 hp)
+        },
+        event: {
+            start: [["heal", "*:se", 2]], //heal your troops here for 2 (at the start of the turn)
+            replace: [["conjure", "class:plant"]] //conjure a random plant when this area is replaced with a different one (or the same one, played by your opponent) - you cannot replace your area with the same area (but you can replace it with a different area)
+        }
+    }
 
 };
