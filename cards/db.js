@@ -63,6 +63,12 @@ export const card = {
         event: { before: [["dmg", "*:oe", 3]], fast: [["heal", "this", 3]], after: [["buff", "this", 1, 1, 0]] }, // before fighting in this lane: damage the opponent's troop here (if there is one ofc) for 3; when faster: heals for 3; after fighting in this lane: +1atk +1spd
         power: [["attack", "this", 3]] //this will attack in this lane three times (bonus attacks, fast/slow events still occur after every one of these bonus attacks)
     },
+    medic: {
+        cost: 5, rare: 2, class: 'pro human', type: 0,
+        atk: 2, spd: 4, hp: 6, eq: 3, aura: '', attr: ["pierce", "armor 1"],
+        event: { hurt: [["heal", "this", 3], ["heal", "crystal:s", 3]], death: [["heal", "*:s", 3], ["heal", "crystal:s", 3]] }, //when killed by taking damage, should heal all your living troops for 3 and the crystal for 6 (3 from hurt + 3 from death)
+        power: [["heal", "crystal:s", -1]] //-1 means to full hp
+    },
 
     // TRICKS
     drawer: {
