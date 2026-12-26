@@ -86,7 +86,7 @@ export const card = {
     anvil: {
         cost: 5, rare: 0, class: '', type: 1, target: 'troop:o',
         act: [["kill", "target"]] //destroy an opponent's troop
-    }
+    },
 
     // AURA
 

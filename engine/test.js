@@ -12,7 +12,7 @@
 // When something fails you get the seed / turn and the last log lines, so you can replay it.
 
 import { card as CARDS } from "../cards/db.js";
-import { createGame, startGame, playCard, endPhase, legalChoices, mulligan, PHASES } from "./engine.js";
+import { createGame, startGame, playCard, endPhase, legalChoices, mulligan, confirmMulligan, PHASES } from "./engine.js";
 import { makeInstance, drawCard } from "./state.js";
 import { hasAttr, attrList, parseAttr } from "./attributes.js";
 import { LANES, START_HP, MAX_HAND, START_HAND, poolOf } from "./rules.js";
@@ -82,6 +82,8 @@ function newGame(seed, { extra = 8, filler = "winnie" } = {}) {
   let first = true;
   g.rng = () => { if (first) { first = false; return 0.1; } return realRng(); };   // 1st random number = who attacks
   g.players.forEach(p => { p.extraMoney = extra; });
+  confirmMulligan(g, 0);
+  confirmMulligan(g, 1);
   startGame(g);
   return g;
 }
@@ -296,11 +298,27 @@ function mulliganAndStart() {
   same(p.superBlocks.length, 3, "the other 3 hyperpowers wait as super blocks", g);
   same(p.deck.length, 54, "deck: 60 - 6", g);
   const hyper = p.hand.find(c => poolOf(CARDS[c.cardId]) === "hyper");
-  check(mulligan(g, 0) === true, "one mulligan is allowed", g);
-  check(mulligan(g, 0) === false, "a second mulligan is refused", g);
+  const originals = p.hand.filter(c => c !== hyper);
+  const oldTop = p.deck.at(-1);
+  check(startGame(g) === false, "cannot start before confirmation", g);
+  check(mulligan(g, 0, hyper.id) === false, "hyperpower cannot be replaced", g);
+  check(mulligan(g, 0, originals[0].id) === true, "one opening card is replaced", g);
+  check(p.hand.includes(oldTop), "replacement is drawn before shuffling", g);
+  check(mulligan(g, 0, oldTop.id) === false, "replacement cannot be replaced", g);
+  check(mulligan(g, 0, originals[0].id) === false, "old card cannot be replaced again", g);
+  for (const card of originals.slice(1)) {
+    check(mulligan(g, 0, card.id) === true, "another original card can be replaced", g);
+  }
+  check(p.mulliganRemaining.length === 0, "all six replacements used", g);
   same(p.hand.length, START_HAND + 1, "mulligan keeps the hand size", g);
   check(p.hand.includes(hyper), "mulligan keeps the hyperpower", g);
   same(p.deck.length, 54, "mulligan keeps the deck size", g);
+  check(confirmMulligan(g, 0) === true, "player 0 confirms", g);
+  check(startGame(g) === false, "player 1 must also confirm", g);
+  check(confirmMulligan(g, 1) === true, "player 1 may keep the original hand", g);
+  check(mulligan(g, 1, g.players[1].hand[0].id) === false, "confirmed hands are locked", g);
+  check(startGame(g) === true, "both confirmations start the game", g);
+  check(mulligan(g, 0, originals[1].id) === false, "cannot replace after setup", g);
   let threw = false;
   try { createGame(CARDS, [{ deck: [["winnie", 59]], hyp: HYP, ult: ULT }, deck]); } catch { threw = true; }
   check(threw, "a deck of 59 cards is refused", g);
@@ -405,8 +423,12 @@ function randomBattle(seed, results) {
     return { deck: Object.entries(counts), hyp: HYP, ult: ULT };
   };
   const g = createGame(CARDS, [makeDeck(), makeDeck()], { rng });
-  if (rng() < 0.5) mulligan(g, 0);
-  if (rng() < 0.5) mulligan(g, 1);
+  for (const p of [0, 1]) {
+    for (const id of [...g.players[p].mulliganRemaining]) {
+      if (rng() < 0.5) mulligan(g, p, id);
+    }
+    confirmMulligan(g, p);
+  }
   startGame(g);
 
   let problems = 0;

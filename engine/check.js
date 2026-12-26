@@ -9,7 +9,7 @@
 // When you add a new kind of field to cards (evo, const, ...), add it to KNOWN_FIELDS below.
 
 import { card as CARDS } from "../cards/db.js";
-import { createGame, startGame, endPhase, playCard } from "./engine.js";
+import { createGame, startGame, endPhase, playCard, confirmMulligan } from "./engine.js";
 import { runEffects, wouldDoSomething, removeArea, EVENT_NAMES, EFFECT_NAMES, parseLaneTarget, laneFits, laneProblems } from "./effects.js";
 import { makeInstance } from "./state.js";
 import { validateAttributes, parseAttr, setAttr, hasAttr, attrList, ATTRS } from "./attributes.js";
@@ -78,6 +78,8 @@ const firstOf = rare => Object.keys(CARDS).find(id => CARDS[id].rare === rare) ?
 function freshGame() {
   const deck = { deck: [[mainTroops[0], 60]], hyp: Array(3).fill(firstOf(8)), ult: firstOf(9) };
   const game = createGame(CARDS, [deck, deck], { rng: Math.random });
+  confirmMulligan(game, 0);
+  confirmMulligan(game, 1);
   startGame(game);
   return game;
 }

@@ -447,6 +447,19 @@ const EFFECTS = {
         return targets;
     },
 
+    // ["kill", target]: destroys troop(s) on the board, whatever their hp and attributes. It isn't
+    // damage (armor doesn't help, no "hurt" or "damage" events). The troop is dead right away and
+    // the cleanup removes it like any other death: discard pile, "death" event, and the killer's
+    // "destroy" event if the killer is a troop or an area. Cards in hand and crystals are not affected.
+    kill(state, ctx, target) {
+        const troops = resolveTargets(state, target, ctx).filter(t => isOnBoard(state, t));
+        for (const t of troops) {
+            t.hp = 0;
+            creditKill(ctx, t);
+        }
+        return troops;
+    },
+
     // ["attribute", target, "armor 2"] or ["attribute", target, "armor 2", "set"]
     // Gives a troop or crystal an attribute. If it already has it: "max" (default) keeps the stronger
     // one, "set" overwrites, "add" adds the numbers together.
@@ -532,6 +545,7 @@ const USEFUL = {
     buff: (state, ctx, target, atk = 0, spd = 0, hp = 0) =>
         (atk !== 0 || spd !== 0 || hp !== 0) && resolveTargets(state, target, ctx, true).some(t => t.type === 0),
     dmg: (state, ctx, target, amount) => amount > 0 && resolveTargets(state, target, ctx, true).some(t => hittable(state, t)),
+    kill: (state, ctx, target) => resolveTargets(state, target, ctx, true).some(t => isOnBoard(state, t)),
     attribute: (state, ctx, target, attr, how = "max") =>
         resolveTargets(state, target, ctx, true).filter(t => t.crystal !== undefined || t.type === 0)
             .some(t => attrWouldChange(state, carrier(state, t), attr, how)),

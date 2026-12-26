@@ -58,7 +58,8 @@ export function createGame(cards, decks, { rng = Math.random } = {}) {
         pool: buildPool(cards),
         lanes: Array.from({ length: LANES }, () => ({ area: null, troops: [null, null] })),
         players: [0, 1].map(() => ({
-            hp: START_HP, money: 0, extraMoney: 0, mulliganUsed: false,
+            hp: START_HP, money: 0, extraMoney: 0,
+            mulliganRemaining: [], mulliganConfirmed: false,
             deck: [], hand: [], discard: [],
             exiled: [],        // removed from the game for good (used hyperpowers, tokens)
             superBlocks: [],   // the hyperpowers that were not drawn (for the block meter, later)
@@ -78,6 +79,9 @@ export function createGame(cards, decks, { rng = Math.random } = {}) {
             addToHand(state, p, picks.pop());      // one random hyperpower starts in hand
             player.superBlocks = picks;            // the rest wait for the block meter
         }
+        player.mulliganRemaining = player.hand
+            .filter(c => poolOf(cards[c.cardId]) === "main")
+            .map(c => c.id);
     });
     return state;
 }
@@ -129,17 +133,26 @@ export function drawCard(state, p, n = 1) {
     return drawn;
 }
 
-// One free redraw of the starting hand, only before the game starts.
-// The hyperpower in hand stays where it is.
-export function mulligan(state, p) {
+// Replace one original opening card. Its replacement cannot be replaced again.
+export function mulligan(state, p, instanceId) {
     const player = state.players[p];
-    if (state.phase !== "setup" || player.mulliganUsed) return false;
-    player.mulliganUsed = true;
-    const keep = player.hand.filter(c => poolOf(state.cards[c.cardId]) !== "main");
-    const back = player.hand.filter(c => !keep.includes(c));
-    player.deck.push(...back);
-    player.hand = keep;
+    if (!player || state.phase !== "setup" || player.mulliganConfirmed) return false;
+    const remainingIndex = player.mulliganRemaining.indexOf(instanceId);
+    const handIndex = player.hand.findIndex(c => c.id === instanceId);
+    if (remainingIndex < 0 || handIndex < 0 || player.deck.length === 0) return false;
+    const old = player.hand[handIndex];
+    const replacement = player.deck.pop();
+    player.hand[handIndex] = replacement;
+    player.mulliganRemaining.splice(remainingIndex, 1);
+    player.deck.push(old);
     shuffle(player.deck, state.rng);
-    drawCard(state, p, back.length);
+    return true;
+}
+
+// Confirmation locks the current hand, including when no cards were replaced.
+export function confirmMulligan(state, p) {
+    const player = state.players[p];
+    if (!player || state.phase !== "setup" || player.mulliganConfirmed) return false;
+    player.mulliganConfirmed = true;
     return true;
 }

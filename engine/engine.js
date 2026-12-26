@@ -7,7 +7,7 @@ import { drawCard, giveToken, flushPending, retire, floor0, log, turnOrder } fro
 import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal, checkWinner, parseLaneTarget, laneFits } from "./effects.js";
 import { refreshAreaEffects } from "./areas.js";
 
-export { createGame, mulligan } from "./state.js";
+export { createGame, mulligan, confirmMulligan } from "./state.js";
 export { validateDeck } from "./deck.js";
 
 // Turn order: attacker plays troops -> defender plays anything -> attacker plays
@@ -18,7 +18,9 @@ const fail = error => ({ ok: false, error });
 const validLane = n => Number.isInteger(n) && n >= 0 && n < LANES;
 
 export function startGame(state) {
-  if (state.phase === "setup") startTurn(state);
+  if (state.phase !== "setup" || !state.players.every(p => p.mulliganConfirmed)) return false;
+  startTurn(state);
+  return true;
 }
 
 function startTurn(state) {
