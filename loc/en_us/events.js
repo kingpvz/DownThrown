@@ -9,5 +9,6 @@ export const loc = {
     start: { name: "Start of Turn" },
     end: { name: "End of Turn" },
     before: { name:"Before Fighting Here"},
-    after: {name: "After Fighting Here"}
+    after: {name: "After Fighting Here"},
+    replace: {name: "When Replaced"}
 };

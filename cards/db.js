@@ -6,7 +6,7 @@ export const card = {
     // HYPERPOWERS
     dancingstrike: {
         rare: 8, class: 'dancing', type: 1, target: '', //no target means it can be played anywhere on the board and its location doesn't matter
-        act: [["spawn", "class:dancing", "lane:random"]] //spawn a random dancing troop in a random lane
+        act: [["spawn", "class:dancing", "*:s"]] //spawn a random dancing troop in a random lane
     },
     fullhand: {
         rare: 8, class: '', type: 1, target: '',

@@ -4,7 +4,7 @@
 
 import { LANES, DRAW_PER_TURN, POWERUP_TURNS, AREA, costOf } from "./rules.js";
 import { drawCard, giveToken, flushPending, retire, floor0, log, turnOrder } from "./state.js";
-import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal } from "./effects.js";
+import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal, checkWinner } from "./effects.js";
 import { refreshAreaEffects } from "./areas.js";
 
 export { createGame, mulligan } from "./state.js";
@@ -37,8 +37,9 @@ function startTurn(state) {
 }
 
 // Runs one event of an area or a troop in a lane (and the cleanup after it). Does nothing if
-// the card has no such event, or is already gone from the lane by now.
+// the game is over, the card has no such event, or it is already gone from the lane by now.
 function fireEvent(state, card, lane, name) {
+  if (state.winner !== null) return;
   const here = state.lanes[lane];
   if (here.area !== card && here.troops[card.owner] !== card) return;   // gone by now
   const effects = state.cards[card.cardId].event?.[name];
@@ -235,10 +236,11 @@ export function playCard(state, p, instanceId, choice = {}) {
 //   3. "after" events of whatever is still on the board
 // How two troops fight (strikes, fast / slow / damage / hurt / destroy / death events) is
 // `exchange` in effects.js, the same code the "attack" effect (bonus attacks) uses.
+// The fight stops as soon as somebody has won.
 function fight(state) {
     const atk = state.attacker, def = 1 - atk;
     log(state, "fight!");
-    for (let l = 0; l < LANES; l++) {
+    for (let l = 0; l < LANES && state.winner === null; l++) {
         const here = state.lanes[l];
         if (!here.area && !here.troops[atk] && !here.troops[def]) continue;   // empty lane
         laneEvents(state, l, "before");
@@ -263,11 +265,4 @@ function cleanup(state) {
       }
     }
   }
-}
-
-function checkWinner(state) {
-  const [dead0, dead1] = state.players.map(p => p.hp <= 0);
-  if (dead0 && dead1) state.winner = "draw";
-  else if (dead0) state.winner = 1;
-  else if (dead1) state.winner = 0;
 }

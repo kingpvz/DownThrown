@@ -17,10 +17,27 @@ import { refreshAreaEffects, stripAreaEffects } from "./areas.js";
 
 export const PREV = "?";
 
+// ["heal", target, -1] restores the target to full health.
+export const FULL_HEAL = -1;
+
 // The events a card can have in its `event: { ... }` (names and texts: loc/en_us/events.js).
 export const EVENT_NAMES = ["play", "death", "destroy", "replace", "hurt", "damage", "fast", "slow", "start", "end", "before", "after"];
 
 const MAX_DEPTH = 50;   // effects that trigger effects that trigger effects... a loop gets stopped here
+
+// ---- winning ---------------------------------------------------------------
+
+// The game ends the moment a crystal reaches 0 hp. From then on no effect, event or attack
+// does anything, so nothing can reverse it. There are no draws: if the SAME effect takes both
+// crystals to 0, the current attacker wins.
+export function checkWinner(state) {
+    if (state.winner !== null) return;
+    const [dead0, dead1] = state.players.map(p => p.hp <= 0);
+    if (dead0 && dead1) state.winner = state.attacker;
+    else if (dead0) state.winner = 1;
+    else if (dead1) state.winner = 0;
+    if (state.winner !== null) log(state, `player ${state.winner} wins`);
+}
 
 // ---- how effects get run -------------------------------------------------
 
@@ -124,7 +141,7 @@ export function damageEvents(state, source, victim, dealt) {
 
 // One of a troop's combat events: logs it, then runs it. target = the troop it fought.
 function fightEvent(state, lane, troop, name, target) {
-    if (!state.cards[troop.cardId].event?.[name]) return;
+    if (state.winner !== null || !state.cards[troop.cardId].event?.[name]) return;
     log(state, `lane ${lane}: ${troop.cardId} (player ${troop.owner}) ${name} event`);
     troopEvent(state, troop, name, target);
 }
@@ -140,11 +157,13 @@ function unstun(state, troop, lane) {
 // A troop hits the enemy crystal (its lane has no enemy troop).
 // A stunned troop doesn't: it wakes up instead.
 export function strikeCrystal(state, troop, lane) {
+    if (state.winner !== null) return;
     if (hasAttr(state, troop, "stunned")) return unstun(state, troop, lane);
     const def = 1 - troop.owner;
     const crystal = { crystal: def };
     const { dealt } = dealDamage(state, crystal, troop.atk, troop);
     log(state, `lane ${lane}: player ${def}'s crystal takes ${dealt}`);
+    checkWinner(state);
     damageEvents(state, troop, crystal, dealt);
 }
 
@@ -175,6 +194,7 @@ export function strikeCrystal(state, troop, lane) {
 // "destroy" only goes to the troop that caused the kill: its strike took the last hp, or one
 // of its own events did. A troop that killed itself (or died to something else) has no killer.
 export function exchange(state, lane, a, d, { counter = true } = {}) {
+    if (state.winner !== null) return;
     // Who was going to strike but is stunned? They wake up now.
     const skipping = (counter ? [a, d] : [a]).filter(t => hasAttr(state, t, "stunned"));
     for (const t of skipping) unstun(state, t, lane);
@@ -220,7 +240,7 @@ export function exchange(state, lane, a, d, { counter = true } = {}) {
 // A stunned troop does nothing (it just wakes up), and that counts as the bonus attack.
 // Returns false (and does nothing) if the troop is not on the board or is already dead.
 export function bonusAttack(state, troop) {
-    if (!isOnBoard(state, troop) || troop.hp <= 0) return false;
+    if (state.winner !== null || !isOnBoard(state, troop) || troop.hp <= 0) return false;
     const lane = troop.lane;
     log(state, `lane ${lane}: ${troop.cardId} (player ${troop.owner}) makes a bonus attack`);
     const other = state.lanes[lane].troops[1 - troop.owner];
@@ -232,6 +252,7 @@ export function bonusAttack(state, troop) {
 // ctx = { owner: playerIndex, self: theCardInstance, lane: laneIndex, target, prev }
 // target is a troop instance, or { crystal: playerIndex }
 function evaluate(state, node, ctx) {
+    if (state.winner !== null) return [];               // the game is over: nothing happens anymore
     if (typeof node === "string") node = [node];       // "draw" is the same as ["draw"]
     const [name, ...args] = node;
 
@@ -356,6 +377,7 @@ const EFFECTS = {
         // already dead when the others' events run, so those can't buff it back to life.
         const results = targets.map(t => dealDamage(state, t, amount, ctx.self));
         targets.forEach(t => creditKill(ctx, t));
+        checkWinner(state);                 // after ALL targets: hitting both crystals at once goes to the attacker
         targets.forEach((t, i) => damageEvents(state, ctx.self, t, results[i].dealt));
         return targets;
     },
@@ -379,15 +401,17 @@ const EFFECTS = {
         return troops;
     },
 
-    // ["heal", target, amount]: a troop on the board or a crystal; never above max health
+    // ["heal", target, amount]: a troop on the board or a crystal; never above max health.
+    // An amount of FULL_HEAL (-1) restores full health.
     heal(state, ctx, target, amount) {
         const targets = resolveTargets(state, target, ctx).filter(t => hittable(state, t));
+        const healed = (hp, max) => (amount === FULL_HEAL ? max : Math.min(max, hp + amount));
         for (const t of targets) {
             if (t.crystal !== undefined) {
                 const p = state.players[t.crystal];
-                p.hp = Math.min(START_HP, p.hp + amount);
+                p.hp = healed(p.hp, START_HP);
             } else {
-                t.hp = Math.min(t.maxHp, t.hp + amount);
+                t.hp = healed(t.hp, t.maxHp);
             }
         }
         return targets;
@@ -453,7 +477,7 @@ const USEFUL = {
     // only a troop that isn't stunned yet can be stunned
     stun: (state, ctx, target) =>
         resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t => attrWouldChange(state, t, "stunned")),
-    heal: (state, ctx, target, amount) => amount > 0 && resolveTargets(state, target, ctx, true).some(t =>
+    heal: (state, ctx, target, amount) => (amount > 0 || amount === FULL_HEAL) && resolveTargets(state, target, ctx, true).some(t =>
         t.crystal !== undefined ? state.players[t.crystal].hp < START_HP : isOnBoard(state, t) && t.hp < t.maxHp),
     powerup: (state, ctx, target) => resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t =>
         (state.cards[t.cardId].power ?? []).some(node => isUseful(state, node, { owner: t.owner, self: t, lane: t.lane }))),
