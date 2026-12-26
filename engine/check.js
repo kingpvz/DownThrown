@@ -10,7 +10,7 @@
 
 import { card as CARDS } from "../cards/db.js";
 import { createGame, startGame, endPhase, playCard } from "./engine.js";
-import { runEffects, wouldDoSomething, removeArea, EVENT_NAMES, EFFECT_NAMES } from "./effects.js";
+import { runEffects, wouldDoSomething, removeArea, EVENT_NAMES, EFFECT_NAMES, parseLaneTarget, laneFits, laneProblems } from "./effects.js";
 import { makeInstance } from "./state.js";
 import { validateAttributes, parseAttr, setAttr, hasAttr, attrList, ATTRS } from "./attributes.js";
 import { refreshAreaEffects } from "./areas.js";
@@ -55,14 +55,15 @@ for (const [id, base] of Object.entries(CARDS)) {
     for (const stat of ["atk", "spd", "hp"]) if (typeof base[stat] !== "number") bad(id, `troop without ${stat}`);
   }
   if (base.type === 1 && !base.act) bad(id, "trick without act");
-  if (base.act) checkEffects(id, "act", base.act);
+    if (base.act) checkEffects(id, "act", base.act);
+    for (const problem of laneProblems(base)) bad(id, problem);
   if (base.power) checkEffects(id, "power", base.power);
   for (const [name, effects] of Object.entries(base.event ?? {})) {
     if (!EVENT_NAMES.includes(name)) bad(id, `unknown event "${name}"`);
     checkEffects(id, `event.${name}`, effects);
   }
   if (base.type === AREA) checkAreaTargets(id, base.target ?? {});
-  else if (base.target) {
+  else if (base.target && !base.target.startsWith("lane")) {
     const [kind, who = "a"] = base.target.split(":");
     if (!["troop", "crystal"].includes(kind) || !"aso".includes(who)) bad(id, `bad target "${base.target}" (like troop:s, troop:o, crystal:a)`);
   }
@@ -104,8 +105,14 @@ for (const [id, base] of Object.entries(CARDS)) {
     let target = enemy;                                  // events: the troop on the other side
     if (kind === "troop") target = who === "s" ? friend : enemy;
     if (kind === "crystal") target = { crystal: who === "o" ? 1 : 0 };
-    try {
-      runEffects(game, effects, { owner: 0, self, lane: kind === "troop" ? (who === "s" ? 3 : 2) : 2, target });
+      let lane = kind === "troop" ? (who === "s" ? 3 : 2) : 2;
+      const spec = parseLaneTarget(base.target);
+      if (spec) {
+          lane = [0, 1, 2, 3, 4].find(l => laneFits(game, l, spec, 0)) ?? 2;
+          target = { lane, owner: spec.who === "s" ? 0 : spec.who === "o" ? 1 : null };
+      }
+      try {
+          runEffects(game, effects, { owner: 0, self, lane, target });
       ran++;
     } catch (e) {
       bad(id, `${where} crashed: ${e.message}`);

@@ -9,7 +9,7 @@
 // two need each other. Keeping them in one module means there is no circular import.
 // engine.js (the normal fight) uses the very same functions, so there is one set of combat rules.
 
-import { START_HP, MAX_HAND, AREA } from "./rules.js";
+import { LANES, START_HP, MAX_HAND, AREA } from "./rules.js";
 import { makeInstance, drawCard, addToHand, retire, floor0, log, turnOrder } from "./state.js";
 import { dealDamage } from "./damage.js";
 import { carrier, setAttr, removeAttr, hasAttr, attrWouldChange } from "./attributes.js";
@@ -250,7 +250,8 @@ export function bonusAttack(state, troop) {
 }
 
 // ctx = { owner: playerIndex, self: theCardInstance, lane: laneIndex, target, prev }
-// target is a troop instance, or { crystal: playerIndex }
+// target is a troop instance, { crystal: playerIndex }, or for a trick that targets a lane
+// { lane: laneIndex, owner: playerIndex or null }
 function evaluate(state, node, ctx) {
     if (state.winner !== null) return [];               // the game is over: nothing happens anymore
     if (typeof node === "string") node = [node];       // "draw" is the same as ["draw"]
@@ -292,6 +293,75 @@ const hittable = (state, t) => t.crystal !== undefined || isOnBoard(state, t);
 const isDead = t => t.type === 0 && t.lane !== null && t.hp <= 0;
 const alive = t => t.crystal !== undefined || !isDead(t);
 
+// ---- lanes -----------------------------------------------------------------
+
+// A trick's lane target: "lane" or "lane:XY".
+//   X = whose side: a = either (same as plain "lane"), s = mine, o = opponent's
+//   Y = optional:   e = that side's troop slot is empty, f = it is full
+// With X = a, BOTH slots have to be empty (ae) or full (af).
+// Returns { who, fill } or null if the text isn't a lane target.
+export function parseLaneTarget(text) {
+    const match = typeof text === "string" && /^lane(?::([aso])([ef])?)?$/.exec(text);
+    return match ? { who: match[1] ?? "a", fill: match[2] ?? null } : null;
+}
+
+// Can player p pick this lane for a trick with that lane target?
+export function laneFits(state, lane, { who, fill }, p) {
+    if (!fill) return true;
+    const sides = who === "s" ? [p] : who === "o" ? [1 - p] : [0, 1];
+    return sides.every(side => Boolean(state.lanes[lane].troops[side]) === (fill === "f"));
+}
+
+// Where a "spawn" can put its troop right now: { owner, lanes: [free lanes] }.
+//   "*:s" / "*:o"      a random free lane on my / the opponent's side
+//   "0:s" ... "4:o"    that lane, on that side
+//   "target"           the lane the trick was played on (its target must be lane:se or lane:oe)
+function spawnSpots(state, ctx, where) {
+    if (where === "target") {
+        const { lane, owner, type } = ctx.target ?? {};
+        if (type !== undefined || !Number.isInteger(lane) || (owner !== 0 && owner !== 1)) {
+            throw new Error(`spawn: "target" needs a trick that targets a lane with an owner (lane:se or lane:oe)`);
+        }
+        return { owner, lanes: freeLanes(state, owner).filter(l => l === lane) };
+    }
+    const match = /^(\*|\d+):([so])$/.exec(where);
+    if (!match || (match[1] !== "*" && Number(match[1]) >= LANES)) {
+        throw new Error(`spawn: bad place "${where}" (like *:s, *:o, 0:s, ${LANES - 1}:o or target)`);
+    }
+    const owner = match[2] === "s" ? ctx.owner : 1 - ctx.owner;
+    const free = freeLanes(state, owner);
+    return { owner, lanes: match[1] === "*" ? free : free.filter(l => l === Number(match[1])) };
+}
+
+// Problems with a card's lane target and its spawn places, as a list of strings (for check.js).
+export function laneProblems(card) {
+    const problems = [];
+    const spec = parseLaneTarget(card.target);
+    if (typeof card.target === "string" && card.target.startsWith("lane")) {
+        if (!spec) problems.push(`bad target "${card.target}" (like lane, lane:s, lane:oe, lane:af)`);
+        else if (card.type !== 1) problems.push("only tricks can target a lane");
+    }
+    const visit = (node, inAct) => {
+        if (!Array.isArray(node)) return;
+        const [name, ...args] = node;
+        if (name === "spawn") {
+            const where = args[1] ?? "*:s";
+            if (where === "target") {
+                if (!inAct || spec?.fill !== "e" || spec.who === "a") problems.push(`spawn on "target" needs a trick targeting lane:se or lane:oe`);
+            } else {
+                const match = typeof where === "string" && /^(\*|\d+):([so])$/.exec(where);
+                if (!match || (match[1] !== "*" && Number(match[1]) >= LANES)) problems.push(`bad spawn place "${where}"`);
+            }
+        } else if (inAct && spec && args.includes("target")) {
+            problems.push(`${name}: "target" is a lane here, only spawn can use it`);
+        }
+        for (const arg of args) visit(arg, inAct);
+    };
+    for (const node of card.act ?? []) visit(node, true);
+    for (const node of [...(card.power ?? []), ...Object.values(card.event ?? {}).flat()]) visit(node, false);
+    return problems;
+}
+
 // ---- the effects themselves (add new ones here) --------------------------
 
 const EFFECTS = {
@@ -315,23 +385,18 @@ const EFFECTS = {
         return n === 1 ? made[0] : made;
     },
 
-    // ["spawn", "class:dancing", "lane:random"]: puts a random troop straight onto the board
-    // (it is not played from hand, but its play event still runs). Does nothing if there's no free lane.
-    spawn(state, ctx, spec, laneSpec = "lane:random") {
+    // ["spawn", "class:dancing", "*:s"]: puts a random matching troop straight onto the board
+    // (it is not played from hand, but its play event still runs). The place is described at
+    // spawnSpots above; "*:s" if left out. The troop belongs to the side it spawns on.
+    // Does nothing if the place isn't free.
+    spawn(state, ctx, spec, where = "*:s") {
         const matching = candidates(state, spec, entry => entry.type === 0);
         if (matching.length === 0) throw new Error(`spawn: no troop matches "${spec}"`);
-        const free = freeLanes(state, ctx.owner);
-        const [, where] = laneSpec.split(":");
-        let lane;
-        if (where === "random") {
-            if (free.length === 0) return undefined;
-            lane = free[Math.floor(state.rng() * free.length)];
-        } else {
-            lane = Number(where);
-            if (!free.includes(lane)) return undefined;
-        }
-        const inst = makeInstance(state, pickWeighted(matching, state.rng), ctx.owner);
-        log(state, `${inst.cardId} (player ${ctx.owner}) spawns in lane ${lane}`);
+        const { owner, lanes } = spawnSpots(state, ctx, where);
+        if (lanes.length === 0) return undefined;
+        const lane = lanes.length === 1 && !where.startsWith("*") ? lanes[0] : lanes[Math.floor(state.rng() * lanes.length)];
+        const inst = makeInstance(state, pickWeighted(matching, state.rng), owner);
+        log(state, `${inst.cardId} (player ${owner}) spawns in lane ${lane}`);
         enterBoard(state, inst, lane);
         return inst;
     },
@@ -460,12 +525,8 @@ const USEFUL = {
         return n > 0 && roomLeft(state, ctx.owner) > 0 && player.deck.length + player.discard.length > 0;
     },
     conjure: (state, ctx, spec, n = 1) => n > 0 && roomLeft(state, ctx.owner) > 0 && candidates(state, spec).length > 0,
-    spawn: (state, ctx, spec, laneSpec = "lane:random") => {
-        const [, where] = laneSpec.split(":");
-        const free = freeLanes(state, ctx.owner);
-        const laneOk = where === "random" ? free.length > 0 : free.includes(Number(where));
-        return laneOk && candidates(state, spec, entry => entry.type === 0).length > 0;
-    },
+    spawn: (state, ctx, spec, where = "*:s") =>
+        spawnSpots(state, ctx, where).lanes.length > 0 && candidates(state, spec, entry => entry.type === 0).length > 0,
     tf: (state, ctx, target, spec = "*") =>
         resolveTargets(state, target, ctx, true).some(t => isOnBoard(state, t)) && candidates(state, spec, entry => entry.type === 0).length > 0,
     buff: (state, ctx, target, atk = 0, spd = 0, hp = 0) =>

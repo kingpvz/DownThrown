@@ -11,5 +11,5 @@ export const loc = {
     attribute: { name: "{x} gets {y}", desc: "{x} gets the {y} attribute ({z})." }, //z describes the behavior (add/replace/...)
     stun: { name: "Stun {x}", desc: "{x} becomes stunned and skips the next attack." },
     attack: { name: "{x} does {y} bonus attack{s}" }, //y is "a" if only one bonus attack occurs (s is "s" otherwise)
-    
+    kill: {name: "Destroy {x}"}
 };

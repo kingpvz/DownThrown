@@ -4,7 +4,7 @@
 
 import { LANES, DRAW_PER_TURN, POWERUP_TURNS, AREA, costOf } from "./rules.js";
 import { drawCard, giveToken, flushPending, retire, floor0, log, turnOrder } from "./state.js";
-import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal, checkWinner } from "./effects.js";
+import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal, checkWinner, parseLaneTarget, laneFits } from "./effects.js";
 import { refreshAreaEffects } from "./areas.js";
 
 export { createGame, mulligan } from "./state.js";
@@ -101,6 +101,7 @@ function canPlay(state, p, base) {
 }
 
 // "troop:s" -> { kind: "troop", who: "s" }   (who: s = mine, o = opponent's, a = either)
+// "lane:se" -> { kind: "lane", who: "se" }   (read further by parseLaneTarget in effects.js)
 // "" or missing -> null (no target, can be played anywhere)
 // An area's target is an object (its effects), not something the player picks -> null.
 function parseTarget(text) {
@@ -110,7 +111,7 @@ function parseTarget(text) {
 }
 
 // choice = { lane, player }
-//   lane   - where a troop or area goes, or the lane of the troop you target
+//   lane   - where a troop or area goes, the lane of the troop you target, or the lane you target
 //   player - only needed when a card can target either side ("troop:a", "crystal:a")
 
 // Can this card be played with this choice, right now? Changes nothing.
@@ -135,7 +136,14 @@ function checkPlay(state, p, inst, choice = {}) {
 
   let target;
   const wanted = parseTarget(base.target);
-  if (wanted) {
+  if (wanted?.kind === "lane") {
+    const spec = parseLaneTarget(base.target);
+    if (!spec) return fail(`unknown lane target "${base.target}"`);
+    if (!validLane(lane)) return fail("pick a lane");
+    if (!laneFits(state, lane, spec, p)) return fail("that lane can't be targeted by this card");
+    // owner: whose side of the lane is meant, null for "either" (spawn needs s or o)
+    target = { lane, owner: spec.who === "s" ? p : spec.who === "o" ? 1 - p : null };
+  } else if (wanted) {
     const owner = wanted.who === "s" ? p : wanted.who === "o" ? 1 - p : choice.player;
     if (owner !== 0 && owner !== 1) return fail("choose whose it targets");
     if (wanted.kind === "troop") {
@@ -178,7 +186,7 @@ export function legalChoices(state, p, instanceId) {
   const owners = !wanted || wanted.who === "a" ? [0, 1] : [wanted.who === "s" ? p : 1 - p];
 
   let options;
-  if (base.type === 0 || base.type === AREA) options = lanes.map(lane => ({ lane }));
+  if (base.type === 0 || base.type === AREA || wanted?.kind === "lane") options = lanes.map(lane => ({ lane }));
   else if (!wanted) options = [{}];
   else if (wanted.kind === "troop") options = owners.flatMap(player => lanes.map(lane => ({ lane, player })));
   else options = owners.map(player => ({ player }));
