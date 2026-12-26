@@ -69,6 +69,12 @@ export const card = {
         event: { hurt: [["heal", "this", 3], ["heal", "crystal:s", 3]], death: [["heal", "*:s", 3], ["heal", "crystal:s", 3]] }, //when killed by taking damage, should heal all your living troops for 3 and the crystal for 6 (3 from hurt + 3 from death)
         power: [["heal", "crystal:s", -1]] //-1 means to full hp
     },
+    jackthereaper: {
+        cost: 7, rare: 2, class: 'crazy monster', type: 0,
+        atk: 7, spd: 7, hp: 6, eq: 2, aura: '', attr: ["armor 1", "bloodthirsty"],
+        event: {destroy: [["heal", "this", -1]], fast: [["kill", "target"]]}, //when destroys: heal to full; when faster: kills the attacked troop
+        power: [["repeat", 2, ["kill", "random:o"]]] //kill 2 random opponent's troops
+    },
 
     // TRICKS
     drawer: {
