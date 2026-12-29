@@ -10,7 +10,7 @@
 // two need each other. Keeping them in one module means there is no circular import.
 // engine.js (the normal fight) uses the very same functions, so there is one set of combat rules.
 
-import { LANES, START_HP, MAX_HAND, AREA } from "./rules.js";
+import { LANES, MAX_HAND, AREA } from "./rules.js";
 import { makeInstance, drawCard, addToHand, retire, floor0, log, turnOrder } from "./state.js";
 import { dealDamage } from "./damage.js";
 import { carrier, setAttr, removeAttr, hasAttr, attrWouldChange } from "./attributes.js";
@@ -455,17 +455,36 @@ const EFFECTS = {
         return made.length === 1 ? made[0] : made;
     },
 
-    // ["buff", target, atk, spd, hp]
-    buff(state, ctx, target, atk = 0, spd = 0, hp = 0) {
-        const troops = resolveTargets(state, target, ctx).filter(t => t.type === 0);
-        for (const t of troops) {
-            t.atk = floor0(t.atk + atk);
-            t.spd = floor0(t.spd + spd);
-            t.hp = floor0(t.hp + hp);           // hp 0 means destroyed (the cleanup after the effect handles it)
-            t.maxHp = floor0(t.maxHp + hp);     // an hp buff changes both current and max hp
-            creditKill(ctx, t);
+    // ["buff", troop, atk, spd, hp]   changes attack, speed and hp
+    // ["buff", crystal, hp]           a crystal only has hp, so that is its only number
+    // Everything defaults to 0 and nothing drops below 0. An hp buff, positive or negative,
+    // changes both current and max hp. That is what sets it apart from heal and dmg, which
+    // only change current hp. It isn't damage: no attributes apply, no "hurt" or "damage" events.
+    // In a troop's or area's event, "target" can turn out to be a crystal (sharpstub's "damage"
+    // event hitting one). Such a buff is meant for troops, so the crystal is left alone.
+    // A crystal is buffed when named ("crystal:s") or when a trick was aimed at it.
+    buff(state, ctx, target, ...amounts) {
+        const byEvent = (target === "target" || target === SAME) && (ctx.self?.type === 0 || ctx.self?.type === AREA);
+        const targets = resolveTargets(state, target, ctx)
+            .filter(t => (t.crystal !== undefined ? !byEvent : t.type === 0));
+        const changeHp = (thing, hp) => {
+            thing.hp = floor0(thing.hp + hp);
+            thing.maxHp = floor0(thing.maxHp + hp);
+        };
+        for (const t of targets) {
+            if (t.crystal !== undefined) {
+                if (amounts.length > 1) throw new Error(`buff: a crystal only takes hp, got ${amounts.length} numbers (${amounts.join(", ")})`);
+                changeHp(state.players[t.crystal], amounts[0] ?? 0);
+            } else {
+                const [atk = 0, spd = 0, hp = 0] = amounts;
+                t.atk = floor0(t.atk + atk);
+                t.spd = floor0(t.spd + spd);
+                changeHp(t, hp);            // hp 0 means destroyed (the cleanup after the effect handles it)
+                creditKill(ctx, t);
+            }
         }
-        return troops;
+        checkWinner(state);                 // after ALL targets: taking both crystals to 0 goes to the attacker
+        return targets;
     },
 
     // ["dmg", target, amount]: a troop on the board or a crystal. Attributes (armor...) are applied
@@ -476,7 +495,6 @@ const EFFECTS = {
         // Everyone takes the damage first, and only then do events run. A troop this kills is
         // already dead when the others' events run, so those can't buff it back to life.
         const results = targets.map(t => dealDamage(state, t, amount, ctx.self));
-        results.forEach(r => noteDamage(state, ctx.self, r.dealt));
         targets.forEach(t => creditKill(ctx, t));
         checkWinner(state);                 // after ALL targets: hitting both crystals at once goes to the attacker
         targets.forEach((t, i) => damageEvents(state, ctx.self, t, results[i].dealt));
@@ -521,12 +539,8 @@ const EFFECTS = {
         const targets = resolveTargets(state, target, ctx, false, "p").filter(t => hittable(state, t));
         const healed = (hp, max) => (amount === FULL_HEAL ? max : Math.min(max, hp + amount));
         for (const t of targets) {
-            if (t.crystal !== undefined) {
-                const p = state.players[t.crystal];
-                p.hp = healed(p.hp, START_HP);
-            } else {
-                t.hp = healed(t.hp, t.maxHp);
-            }
+            const thing = carrier(state, t);
+            thing.hp = healed(thing.hp, thing.maxHp);
         }
         return targets;
     },
@@ -578,9 +592,11 @@ const USEFUL = {
         spawnSpots(state, ctx, where).lanes.length > 0 && candidates(state, spec, entry => entry.type === 0).length > 0,
     tf: (state, ctx, target, spec = "*") =>
         resolveTargets(state, target, ctx, true).some(t => isOnBoard(state, t)) && candidates(state, spec, entry => entry.type === 0).length > 0,
-    buff: (state, ctx, target, atk = 0, spd = 0, hp = 0) =>
-        resolveTargets(state, target, ctx, true).some(t => t.type === 0) && (atk !== 0 || spd !== 0 || hp !== 0),
-    dmg: (state, ctx, target, amount) => resolveTargets(state, target, ctx, true, "p").some(t => hittable(state, t)) && amount > 0,
+    // on a crystal the first number is the hp, on a troop any of the three counts
+    buff: (state, ctx, target, ...amounts) =>
+        resolveTargets(state, target, ctx, true).some(t =>
+            t.crystal !== undefined ? (amounts[0] ?? 0) !== 0 : t.type === 0 && amounts.some(n => n !== 0)),
+    dmg: (state, ctx, target, amount) => amount > 0 && resolveTargets(state, target, ctx, true, "p").some(t => hittable(state, t)),
     kill: (state, ctx, target) => resolveTargets(state, target, ctx, true, "p").some(t => isOnBoard(state, t)),
     attribute: (state, ctx, target, attr, how = "max") =>
         resolveTargets(state, target, ctx, true).filter(t => t.crystal !== undefined || t.type === 0)
@@ -588,16 +604,16 @@ const USEFUL = {
     // only a troop that isn't stunned yet can be stunned
     stun: (state, ctx, target) =>
         resolveTargets(state, target, ctx, true, "p").filter(t => t.type === 0).some(t => attrWouldChange(state, t, "stunned")),
-    heal: (state, ctx, target, amount) => resolveTargets(state, target, ctx, true, "p").some(t =>
-        t.crystal !== undefined ? state.players[t.crystal].hp < START_HP : isOnBoard(state, t) && t.hp < t.maxHp)
-        && (amount > 0 || amount === FULL_HEAL),
-    powerup: (state, ctx, target) => resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t => {
-        const inner = { owner: t.owner, self: t, lane: t.lane, memo: {} };
-        return (state.cards[t.cardId].power ?? []).some(node => isUseful(state, node, inner));
+    heal: (state, ctx, target, amount) => (amount > 0 || amount === FULL_HEAL) && resolveTargets(state, target, ctx, true, "p").some(t => {
+        if (!hittable(state, t)) return false;
+        const thing = carrier(state, t);
+        return thing.hp < thing.maxHp;
     }),
+    powerup: (state, ctx, target) => resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t =>
+        (state.cards[t.cardId].power ?? []).some(node => isUseful(state, node, { owner: t.owner, self: t, lane: t.lane, memo: {} }))),
     // a bonus attack always does something (it hits a troop or the crystal) as long as a troop on the board can make it
     attack: (state, ctx, target, amount = 1) =>
-        resolveTargets(state, target, ctx, true, "p").some(t => isOnBoard(state, t) && t.hp > 0) && amount > 0,
+        amount > 0 && resolveTargets(state, target, ctx, true, "p").some(t => isOnBoard(state, t) && t.hp > 0),
 };
 
 function isUseful(state, node, ctx) {

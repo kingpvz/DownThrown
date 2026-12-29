@@ -58,7 +58,8 @@ export function createGame(cards, decks, { rng = Math.random } = {}) {
         pool: buildPool(cards),
         lanes: Array.from({ length: LANES }, () => ({ area: null, troops: [null, null] })),
         players: [0, 1].map(() => ({
-            hp: START_HP, money: 0, extraMoney: 0,
+            hp: START_HP, maxHp: START_HP,    // the crystal; buffs change both
+            money: 0, extraMoney: 0,
             mulliganRemaining: [], mulliganConfirmed: false,
             deck: [], hand: [], discard: [],
             exiled: [],        // removed from the game for good (used hyperpowers, tokens)

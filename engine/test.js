@@ -5,7 +5,7 @@
 //
 //   Part 1  a scripted battle, turn by turn, with exact expectations (armor, pierce, areas, stun,
 //           dealer, trickster, fast / slow / damage events, dead troops that can't be revived...)
-//   Part 2  Power Ups on turn 5, hyperpowers, bonus attacks, replacing an area, the mulligan
+//   Part 2  Power Ups on turn 5, hyperpowers, bonus attacks, replacing an area, the mulligan, Aloe Vera
 //   Part 3  random battles: bots play random legal cards, and after EVERY action the whole game
 //           state is checked (no card in two places, no negative stats, areas cleaned up, ...)
 //
@@ -244,7 +244,7 @@ function areaReplacement(damaged) {
   setHand(g, 0, "winnie");
   play(g, 0, "winnie", { lane: 2 });
   nextPhase(g);                                                          // defender
-  const mine = give(g, 0, "healthymeadow");
+  give(g, 0, "healthymeadow");
   nextPhase(g);                                                          // attacker's non-troop phase
   play(g, 0, "healthymeadow", { lane: 2 });
   same(st(troopAt(g, 0, 2)), "1/1/4(4)", "my meadow: winnie 1/1/1 gets +3 hp", g);
@@ -253,7 +253,7 @@ function areaReplacement(damaged) {
   nextPhase(g, 1);                                                       // fight, next turn: player 1 attacks
   check(g.turn === 2, "turn 2", g);
 
-  // player 1 replaces it with their own meadow, in their defender phase... they are the attacker now, so use the rest phase
+  // player 1 replaces it with their own meadow, in their non-troop phase (they are the attacker now)
   nextPhase(g, 2);
   setHand(g, 1, "healthymeadow");
   const winnie = troopAt(g, 0, 2);
@@ -324,6 +324,33 @@ function mulliganAndStart() {
   check(threw, "a deck of 59 cards is refused", g);
 }
 
+function aloeVera() {
+  heading("Part 2f: Aloe Vera buffs the crystal");
+  const g = newGame(13, { extra: 20 });
+  const [me, them] = g.players;
+  const crystal = () => `${me.hp}/${me.maxHp}`;
+  same(crystal(), "20/20", "starting crystal", g);
+  setHand(g, 0, "aloevera", "aloevera", "megaheal", "megaheal");
+  refused(g, 0, "aloevera", {}, /phase/);                                // a trick, not a troop
+  nextPhase(g, 2);                                                       // attacker's non-troop phase
+
+  play(g, 0, "aloevera");                                                // fine on a full crystal, unlike a heal
+  same(crystal(), "30/30", "+10 hp and +10 max hp", g);
+  same(`${them.hp}/${them.maxHp}`, "20/20", "the opponent's crystal is untouched", g);
+  same(me.money, 14, "Aloe Vera costs 7", g);
+  check(discardHas(g, 0, "aloevera"), "Aloe Vera went to the discard pile", g);
+  refused(g, 0, "megaheal", {}, /nothing/);                              // full at the new maximum
+
+  me.hp = 4;                                                             // damaged
+  play(g, 0, "aloevera");
+  same(crystal(), "14/40", "a damaged crystal keeps its damage", g);
+  play(g, 0, "megaheal", {});
+  same(crystal(), "24/40", "Mega Heal can heal above the starting health now", g);
+  me.hp = 35;
+  play(g, 0, "megaheal", {});
+  same(crystal(), "40/40", "healing stops at the new max hp", g);
+}
+
 // ---- Part 3: random battles with a state check after every action --------------------
 
 // Everything that must be true at all times (after any play and after any phase change).
@@ -349,7 +376,8 @@ function stateProblems(g) {
     for (const zone of ["deck", "hand", "discard", "exiled", "pending", "superBlocks"]) {
       p[zone].forEach(c => { see(c, `player ${i} ${zone}`, i); if (c.type === 0) stats(c, `${zone} of player ${i}`); });
     }
-    if (!Number.isInteger(p.hp) || p.hp < 0 || p.hp > START_HP) bad.push(`player ${i}'s crystal has ${p.hp} hp`);
+    if (!Number.isInteger(p.maxHp) || p.maxHp < 0) bad.push(`player ${i}'s crystal has ${p.maxHp} max hp`);
+    if (!Number.isInteger(p.hp) || p.hp < 0 || p.hp > p.maxHp) bad.push(`player ${i}'s crystal has ${p.hp}/${p.maxHp} hp`);
     if (!Number.isInteger(p.money) || p.money < 0 || p.money > g.turn + p.extraMoney) bad.push(`player ${i} has ${p.money} money on turn ${g.turn}`);
     if (p.hand.length > MAX_HAND) bad.push(`player ${i} has ${p.hand.length} cards in hand`);
     if (p.pending.length > 0 && p.hand.length < MAX_HAND) bad.push(`player ${i} has a card waiting for room but only ${p.hand.length} cards in hand`);
@@ -408,7 +436,7 @@ function collect(g) {
 function snapshot(g) {
   return JSON.stringify([
     g.turn, g.phase, g.log.length,
-    g.players.map(p => [p.money, p.hp, p.hand.map(c => c.id), p.deck.length, p.discard.length, p.exiled.length]),
+    g.players.map(p => [p.money, p.hp, p.maxHp, p.hand.map(c => c.id), p.deck.length, p.discard.length, p.exiled.length]),
     g.lanes.map(l => [l.area?.id, l.troops.map(t => t?.id)]),
   ]);
 }
@@ -506,6 +534,7 @@ try {
   areaReplacement(true);
   reshuffle();
   mulliganAndStart();
+  aloeVera();
   randomBattles();
 } catch (e) {
   failures.push(`the test itself crashed: ${e.stack ?? e}`);

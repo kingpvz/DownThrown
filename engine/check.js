@@ -6,6 +6,7 @@
 //   4. stunned troops
 //   5. areas and who gets the "destroy" credit
 //   6. "repeat", the "=" target, default target locations and "bloodthirsty"
+//   7. buffs, on troops and on crystals
 // Open engine/check.html through your local server (python -m http.server) and read the page.
 // When you add a new kind of field to cards (evo, const, ...), add it to KNOWN_FIELDS below.
 
@@ -15,7 +16,7 @@ import { runEffects, wouldDoSomething, removeArea, repeatBody, EVENT_NAMES, EFFE
 import { makeInstance } from "./state.js";
 import { validateAttributes, parseAttr, setAttr, hasAttr, attrList, ATTRS } from "./attributes.js";
 import { refreshAreaEffects } from "./areas.js";
-import { poolOf, AREA } from "./rules.js";
+import { poolOf, AREA, START_HP } from "./rules.js";
 
 const KNOWN_FIELDS = ["cost", "rare", "class", "type", "target", "fixedCost", "weight", "pool",
                       "atk", "spd", "hp", "eq", "aura", "attr", "event", "power", "act"];
@@ -62,8 +63,8 @@ for (const [id, base] of Object.entries(CARDS)) {
     for (const stat of ["atk", "spd", "hp"]) if (typeof base[stat] !== "number") bad(id, `troop without ${stat}`);
   }
   if (base.type === 1 && !base.act) bad(id, "trick without act");
-  if (base.act) checkEffects(id, "act", base.act);
-  for (const problem of laneProblems(base)) bad(id, problem);
+    if (base.act) checkEffects(id, "act", base.act);
+    for (const problem of laneProblems(base)) bad(id, problem);
   if (base.power) checkEffects(id, "power", base.power);
   for (const [name, effects] of Object.entries(base.event ?? {})) {
     if (!EVENT_NAMES.includes(name)) bad(id, `unknown event "${name}"`);
@@ -114,14 +115,14 @@ for (const [id, base] of Object.entries(CARDS)) {
     let target = enemy;                                  // events: the troop on the other side
     if (kind === "troop") target = who === "s" ? friend : enemy;
     if (kind === "crystal") target = { crystal: who === "o" ? 1 : 0 };
-    let lane = kind === "troop" ? (who === "s" ? 3 : 2) : 2;
-    const spec = parseLaneTarget(base.target);
-    if (spec) {
-      lane = [0, 1, 2, 3, 4].find(l => laneFits(game, l, spec, 0)) ?? 2;
-      target = { lane, owner: spec.who === "s" ? 0 : spec.who === "o" ? 1 : null };
-    }
-    try {
-      runEffects(game, effects, { owner: 0, self, lane, target });
+      let lane = kind === "troop" ? (who === "s" ? 3 : 2) : 2;
+      const spec = parseLaneTarget(base.target);
+      if (spec) {
+          lane = [0, 1, 2, 3, 4].find(l => laneFits(game, l, spec, 0)) ?? 2;
+          target = { lane, owner: spec.who === "s" ? 0 : spec.who === "o" ? 1 : null };
+      }
+      try {
+          runEffects(game, effects, { owner: 0, self, lane, target });
       ran++;
     } catch (e) {
       bad(id, `${where} crashed: ${e.message}`);
@@ -253,7 +254,7 @@ expectLog("before / after, both die", duelLog(dies(2), dies(7), withLaneEvents),
   if (game.players[A].hp !== crystalBefore - 3) bad("before", `the attacker's crystal has ${game.players[A].hp} hp, expected ${crystalBefore - 3} (its troop died in "before")`);
 }
 
-// Areas: their "before" runs first in the lane, their "after" last, also when the lane has no troops.
+// Areas: their before / after run first in the lane, and even when the lane has no troops at all.
 {
   const area = { type: AREA, cost: 1, rare: 0, class: "", event: { before: [], after: [] } };
   const areaLog = game => game.log.map(line => line.match(/(area|atk|def)dummy .* (\w+) event$/))
@@ -574,6 +575,96 @@ const plainCtx = { owner: 0, self: null, lane: 0 };
   const crystalBefore = game.players[1 - A].hp;
   endPhase(game); endPhase(game); endPhase(game);
   if (game.players[1 - A].hp !== crystalBefore - 3) bad("bloodthirsty", "a crystal got a bloodthirsty attack");
+}
+
+// ---- 7. buffs ---------------------------------------------------------------------
+// Troop: ["buff", target, atk, spd, hp]. Crystal: ["buff", target, hp].
+// An hp buff changes current AND max hp, up or down. Nothing drops below 0.
+
+// Runs effects for player 0 with no particular card as the source.
+const run = (game, effects, target) => runEffects(game, effects, { owner: 0, self: null, lane: 0, target });
+const expect = (label, got, expected) => { if (got !== expected) bad("buff", `${label}: got ${got}, expected ${expected}`); };
+const hpOf = thing => `${thing.hp}/${thing.maxHp}`;
+
+// Troops: a damaged troop keeps its damage, and the stats stop at 0.
+{
+  const game = freshGame();
+  const troop = place(game, mainTroops[0], 0, 0, { atk: 2, spd: 2, hp: 3, maxHp: 5 });
+  run(game, [["buff", "target", 1, 1, 2]], troop);
+  expect("troop stats after +1 +1 +2", `${troop.atk} ${troop.spd} ${hpOf(troop)}`, "3 3 5/7");
+  run(game, [["buff", "target", -1, -1, -2]], troop);
+  expect("troop stats after -1 -1 -2", `${troop.atk} ${troop.spd} ${hpOf(troop)}`, "2 2 3/5");
+  run(game, [["buff", "target", -9, -9]], troop);
+  expect("troop stats after -9 -9", `${troop.atk} ${troop.spd} ${hpOf(troop)}`, "0 0 3/5");
+}
+
+// Crystal: +hp raises both, also above the starting health. Only the targeted crystal changes.
+{
+  const game = freshGame();
+  const [mine, theirs] = game.players;
+  expect("starting crystal", hpOf(mine), `${START_HP}/${START_HP}`);
+  run(game, [["buff", "crystal:s", 5]]);
+  expect("full crystal after +5", hpOf(mine), `${START_HP + 5}/${START_HP + 5}`);
+  expect("other crystal", hpOf(theirs), `${START_HP}/${START_HP}`);
+  run(game, [["buff", "target", -5]], { crystal: 0 });
+  expect("crystal after -5", hpOf(mine), `${START_HP}/${START_HP}`);
+  mine.hp -= 10;                                            // damaged
+  run(game, [["buff", "crystal:s", 3]]);
+  expect("damaged crystal after +3", hpOf(mine), `${START_HP - 7}/${START_HP + 3}`);
+}
+
+// heal stops at the crystal's new max hp, not at the starting health.
+{
+  const game = freshGame();
+  const mine = game.players[0];
+  run(game, [["buff", "crystal:s", 5]]);
+  mine.hp = START_HP;
+  if (!wouldDoSomething(game, [["heal", "crystal:s", 1]], { owner: 0 })) bad("buff", "healing a crystal below its raised max should count as doing something");
+  run(game, [["heal", "crystal:s", 99]]);
+  expect("heal after +5", hpOf(mine), `${START_HP + 5}/${START_HP + 5}`);
+  mine.hp = 1;
+  run(game, [["heal", "crystal:s", -1]]);
+  expect("full heal after +5", hpOf(mine), `${START_HP + 5}/${START_HP + 5}`);
+}
+
+// Would it do something? (used to grey out tricks)
+{
+  const game = freshGame();
+  if (!wouldDoSomething(game, [["buff", "crystal:s", 3]], { owner: 0 })) bad("buff", "+3 on a crystal should count as doing something");
+  if (wouldDoSomething(game, [["buff", "crystal:s", 0]], { owner: 0 })) bad("buff", "+0 on a crystal should count as doing nothing");
+}
+
+// A troop's event whose "target" happens to be a crystal doesn't buff the crystal.
+{
+  const game = freshGame();
+  const troop = place(game, mainTroops[0], 0, 0);
+  for (const amounts of [[0, -2, -1], [-1]]) {
+    runEffects(game, [["buff", "target", ...amounts]], { owner: 0, self: troop, lane: 0, target: { crystal: 1 } });
+  }
+  expect("crystal targeted by a troop's event", hpOf(game.players[1]), `${START_HP}/${START_HP}`);
+}
+
+// A crystal takes only one number.
+{
+  const game = freshGame();
+  let threw = false;
+  try { run(game, [["buff", "crystal:s", 0, 0, 3]]); } catch { threw = true; }
+  if (!threw) bad("buff", "a crystal buff with three numbers should be refused");
+}
+
+// Taking a crystal to 0 ends the game; hp stops at 0.
+{
+  const game = freshGame();
+  run(game, [["buff", "crystal:o", -99]]);
+  expect("crystal after -99", hpOf(game.players[1]), "0/0");
+  expect("winner", game.winner, 0);
+}
+
+// Both crystals at once: the attacker wins.
+{
+  const game = freshGame();
+  run(game, [["buff", "crystal:a", -99]]);
+  expect("winner when both crystals go", game.winner, game.attacker);
 }
 
 // ---- the result ---------------------------------------------------------------

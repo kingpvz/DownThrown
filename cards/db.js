@@ -96,7 +96,7 @@ export const card = {
     aloevera: {
         cost: 7, rare: 3, class: 'plant', type: 1, target: '',
         act: [["buff", "crystal:s", 10]] //your crystal gets +10hp (+10 max hp and +10 actual hp)
-    }
+    },
 
     // AURA
 
