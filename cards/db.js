@@ -93,6 +93,10 @@ export const card = {
         cost: 5, rare: 0, class: '', type: 1, target: 'troop:o',
         act: [["kill", "target"]] //destroy an opponent's troop
     },
+    aloevera: {
+        cost: 7, rare: 3, class: 'plant', type: 1, target: '',
+        act: [["buff", "crystal:s", 10]] //your crystal gets +10hp (+10 max hp and +10 actual hp)
+    }
 
     // AURA
 
