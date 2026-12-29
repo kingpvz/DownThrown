@@ -4,7 +4,8 @@
 
 import { LANES, DRAW_PER_TURN, POWERUP_TURNS, AREA, costOf } from "./rules.js";
 import { drawCard, giveToken, flushPending, retire, floor0, log, turnOrder } from "./state.js";
-import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal, checkWinner, parseLaneTarget, laneFits } from "./effects.js";
+import { runEffects, enterBoard, leaveBoard, wouldDoSomething, exchange, strikeCrystal, bonusAttack, checkWinner, parseLaneTarget, laneFits } from "./effects.js";
+import { hasAttr } from "./attributes.js";
 import { refreshAreaEffects } from "./areas.js";
 
 export { createGame, mulligan, confirmMulligan } from "./state.js";
@@ -59,13 +60,34 @@ function turnEvents(state, name) {
   for (const { card, lane } of queue) fireEvent(state, card, lane, name);
 }
 
-// Runs the "before" or "after" events of one lane's fight, in the same order: area, attacker's
-// troop, defender's troop. The cards are listed when this is called, so for "after" only what
-// is still on the board counts (a troop that died in the fight doesn't get its "after").
-function laneEvents(state, lane, name) {
+// The "before" events of one lane's fight: area, attacker's troop, defender's troop.
+function beforeEvents(state, lane) {
   const here = state.lanes[lane];
   const queue = [here.area, ...turnOrder(state).map(p => here.troops[p])].filter(Boolean);
-  for (const card of queue) fireEvent(state, card, lane, name);
+  for (const card of queue) fireEvent(state, card, lane, "before");
+}
+
+// The end of one lane's fight: the troops' "after" events (attacker's, then defender's), then
+// "bloodthirsty" attacks, then the area's "after". Only what is still on the board counts.
+function afterEvents(state, lane) {
+  const here = state.lanes[lane];
+  const area = here.area;
+  const troops = turnOrder(state).map(p => here.troops[p]).filter(Boolean);
+  for (const troop of troops) fireEvent(state, troop, lane, "after");
+  for (const p of turnOrder(state)) bloodthirst(state, lane, p);
+  if (area) fireEvent(state, area, lane, "after");
+}
+
+// One bonus attack, if player p's troop here is bloodthirsty, dealt damage during this fight
+// and still has an enemy troop to attack (crystals have no blood). Never more than one.
+function bloodthirst(state, lane, p) {
+  if (state.winner !== null) return;
+  const { troops } = state.lanes[lane];
+  const troop = troops[p];
+  if (!troop || !troops[1 - p] || !state.dealers.has(troop.id) || !hasAttr(state, troop, "bloodthirsty")) return;
+  log(state, `lane ${lane}: ${troop.cardId} (player ${p}) is bloodthirsty`);
+  bonusAttack(state, troop);
+  cleanup(state);
 }
 
 // Ends the current phase. After the last phase the fight happens and the next turn starts.
@@ -243,7 +265,7 @@ export function playCard(state, p, instanceId, choice = {}) {
 //   2. whoever is still there fights: two troops fight each other; a lone troop, the attacker's
 //      or the defender's, hits the opponent's crystal. "before" events can change who is left,
 //      e.g. if the attacker's troop dies there, the defender's troop still hits the crystal.
-//   3. "after" events of whatever is still on the board
+//   3. troops' "after" events, "bloodthirsty" bonus attacks, the area's "after" event
 // How two troops fight (strikes, fast / slow / damage / hurt / destroy / death events) is
 // `exchange` in effects.js, the same code the "attack" effect (bonus attacks) uses.
 // The fight stops as soon as somebody has won.
@@ -253,13 +275,15 @@ function fight(state) {
     for (let l = 0; l < LANES && state.winner === null; l++) {
         const here = state.lanes[l];
         if (!here.area && !here.troops[atk] && !here.troops[def]) continue;   // empty lane
-        laneEvents(state, l, "before");
+        state.dealers = new Set();                           // who dealt damage in this lane's fight
+        beforeEvents(state, l);
         const a = here.troops[atk];                          // read again: "before" events can change the lane
         const d = here.troops[def];
         if (a && d) exchange(state, l, a, d, { counter: true });
         else if (a || d) strikeCrystal(state, a ?? d, l);
         cleanup(state);
-        laneEvents(state, l, "after");
+        afterEvents(state, l);
+        delete state.dealers;
     }
 }
 

@@ -19,7 +19,7 @@ import { floor0 } from "./state.js";
 //   prepare: runs first on every attribute of the source and the target; sets flags
 //   modify:  runs second; changes ctx.amount
 // ctx = { state, source, target, amount, pierce }
-// An attribute with no hooks (like "stunned") is read by the combat code in effects.js instead.
+// An attribute with no hooks (like "stunned") is read by the combat code instead.
 export const ATTRS = {
     armor: {
         param: true,
@@ -30,6 +30,9 @@ export const ATTRS = {
     // The next time this troop would attack (a fight or a bonus attack) it does nothing and loses
     // the attribute instead. Given by the "stun" effect; troops in hand can have it too.
     stunned: { param: false, noStart: true },
+    // After its lane's fight, if this troop dealt any damage during it and there is an enemy troop
+    // here, it makes one bonus attack (see fight in engine.js).
+    bloodthirsty: { param: false },
 };
 
 // ---- parsing -----------------------------------------------------------------

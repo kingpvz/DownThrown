@@ -5,12 +5,13 @@
 //   3. the order of events (turn events, fights, before / after) and how bonus attacks work
 //   4. stunned troops
 //   5. areas and who gets the "destroy" credit
+//   6. "repeat", the "=" target, default target locations and "bloodthirsty"
 // Open engine/check.html through your local server (python -m http.server) and read the page.
 // When you add a new kind of field to cards (evo, const, ...), add it to KNOWN_FIELDS below.
 
 import { card as CARDS } from "../cards/db.js";
 import { createGame, startGame, endPhase, playCard, confirmMulligan } from "./engine.js";
-import { runEffects, wouldDoSomething, removeArea, EVENT_NAMES, EFFECT_NAMES, parseLaneTarget, laneFits, laneProblems } from "./effects.js";
+import { runEffects, wouldDoSomething, removeArea, repeatBody, EVENT_NAMES, EFFECT_NAMES, parseLaneTarget, laneFits, laneProblems } from "./effects.js";
 import { makeInstance } from "./state.js";
 import { validateAttributes, parseAttr, setAttr, hasAttr, attrList, ATTRS } from "./attributes.js";
 import { refreshAreaEffects } from "./areas.js";
@@ -30,6 +31,12 @@ function checkEffects(id, where, nodes) {
 function checkNode(id, where, node) {
   const [name, ...args] = typeof node === "string" ? [node] : (Array.isArray(node) ? node : [String(node)]);
   if (!EFFECT_NAMES.includes(name)) bad(id, `${where}: unknown effect "${name}"`);
+  if (name === "repeat") {                  // its second argument is one effect or a list of them
+    const [times, body] = args;
+    if (!Number.isInteger(times) || times < 0) bad(id, `${where}: repeat needs a whole number of 0 or more`);
+    for (const inner of repeatBody(body)) checkNode(id, where, inner);
+    return;
+  }
   for (const arg of args) if (Array.isArray(arg)) checkNode(id, where, arg);
 }
 // An area's target: { self, opp, all }, each a list of "buff" / "attribute" effects on "target".
@@ -55,8 +62,8 @@ for (const [id, base] of Object.entries(CARDS)) {
     for (const stat of ["atk", "spd", "hp"]) if (typeof base[stat] !== "number") bad(id, `troop without ${stat}`);
   }
   if (base.type === 1 && !base.act) bad(id, "trick without act");
-    if (base.act) checkEffects(id, "act", base.act);
-    for (const problem of laneProblems(base)) bad(id, problem);
+  if (base.act) checkEffects(id, "act", base.act);
+  for (const problem of laneProblems(base)) bad(id, problem);
   if (base.power) checkEffects(id, "power", base.power);
   for (const [name, effects] of Object.entries(base.event ?? {})) {
     if (!EVENT_NAMES.includes(name)) bad(id, `unknown event "${name}"`);
@@ -107,14 +114,14 @@ for (const [id, base] of Object.entries(CARDS)) {
     let target = enemy;                                  // events: the troop on the other side
     if (kind === "troop") target = who === "s" ? friend : enemy;
     if (kind === "crystal") target = { crystal: who === "o" ? 1 : 0 };
-      let lane = kind === "troop" ? (who === "s" ? 3 : 2) : 2;
-      const spec = parseLaneTarget(base.target);
-      if (spec) {
-          lane = [0, 1, 2, 3, 4].find(l => laneFits(game, l, spec, 0)) ?? 2;
-          target = { lane, owner: spec.who === "s" ? 0 : spec.who === "o" ? 1 : null };
-      }
-      try {
-          runEffects(game, effects, { owner: 0, self, lane, target });
+    let lane = kind === "troop" ? (who === "s" ? 3 : 2) : 2;
+    const spec = parseLaneTarget(base.target);
+    if (spec) {
+      lane = [0, 1, 2, 3, 4].find(l => laneFits(game, l, spec, 0)) ?? 2;
+      target = { lane, owner: spec.who === "s" ? 0 : spec.who === "o" ? 1 : null };
+    }
+    try {
+      runEffects(game, effects, { owner: 0, self, lane, target });
       ran++;
     } catch (e) {
       bad(id, `${where} crashed: ${e.message}`);
@@ -204,8 +211,8 @@ expectLog("speed changes mid-fight", duelLog({ ...lives(7), card: slowsDown }, l
   "atk fast, def slow, atk damage, def damage, def hurt");
 
 // ---- "before" / "after" -------------------------------------------------------
-// "before" comes first in the lane (area, attacker's troop, defender's troop), "after" comes last,
-// and a troop that died in the fight doesn't get its "after".
+// "before" comes first in the lane (area, attacker's troop, defender's troop), "after" comes last
+// (attacker's troop, defender's troop, area), and a troop that died in the fight doesn't get its "after".
 const withLaneEvents = [...FIGHT_EVENTS, "before", "after"];
 expectLog("before / after, both live", duelLog(lives(7), lives(2), withLaneEvents),
   "atk before, def before, atk fast, def slow, atk damage, def damage, atk hurt, def hurt, atk after, def after");
@@ -246,7 +253,7 @@ expectLog("before / after, both die", duelLog(dies(2), dies(7), withLaneEvents),
   if (game.players[A].hp !== crystalBefore - 3) bad("before", `the attacker's crystal has ${game.players[A].hp} hp, expected ${crystalBefore - 3} (its troop died in "before")`);
 }
 
-// Areas: their before / after run first in the lane, and even when the lane has no troops at all.
+// Areas: their "before" runs first in the lane, their "after" last, also when the lane has no troops.
 {
   const area = { type: AREA, cost: 1, rare: 0, class: "", event: { before: [], after: [] } };
   const areaLog = game => game.log.map(line => line.match(/(area|atk|def)dummy .* (\w+) event$/))
@@ -257,7 +264,7 @@ expectLog("before / after, both die", duelLog(dies(2), dies(7), withLaneEvents),
   game.lanes[0].area = makeInstance(game, "areadummy", 0);
   endPhase(game); endPhase(game); endPhase(game);
   expectLog("area in a fight", areaLog(game),
-    "area before, atk before, def before, atk fast, def slow, atk damage, def damage, atk hurt, def hurt, area after, atk after, def after");
+    "area before, atk before, def before, atk fast, def slow, atk damage, def damage, atk hurt, def hurt, atk after, def after, area after");
 
   const empty = freshGame();
   empty.cards = { ...CARDS, areadummy: area };
@@ -507,6 +514,66 @@ for (const [hpLeft, survives] of [[2, false], [3, true]]) {
   const troop = place(game, mainTroops[0], game.attacker, 0);
   refreshAreaEffects(game);
   if (troop.hp !== 4) bad("area", `an arriving troop has ${troop.hp} hp, expected 4`);
+}
+
+// ---- 6. "repeat", "=", default locations, "bloodthirsty" ------------------------
+
+const sturdy = { hp: 50, maxHp: 50 };
+const plainCtx = { owner: 0, self: null, lane: 0 };
+
+// "repeat" with one effect, and with a list where "=" is the previous effect's target.
+{
+  const game = freshGame();
+  game.players[0].hand.length = 0;
+  runEffects(game, [["repeat", 2, ["draw", 2]]], plainCtx);
+  if (game.players[0].hand.length !== 4) bad("repeat", `drew ${game.players[0].hand.length} cards, expected 4`);
+
+  const mine = [0, 1].map(l => place(game, mainTroops[0], 0, l, { atk: 1, attr: [] }));
+  runEffects(game, [["repeat", 2, [["buff", "random:sp", 1], ["attribute", "=", "armor 1", "add"]]]], plainCtx);
+  for (const t of mine) {
+    const armor = t.attr[0] ? parseAttr(t.attr[0]).n : 0;
+    if (armor !== t.atk - 1) bad("=", `a troop got ${t.atk - 1} attack but ${armor} armor`);
+  }
+  if (mine[0].atk + mine[1].atk !== 4) bad("repeat", "the list should have run twice");
+}
+
+// dmg, kill, heal, stun and attack only reach the board unless a location is written.
+{
+  const game = freshGame();
+  const held = makeInstance(game, mainTroops[0], 1);
+  game.players[1].hand = [held];
+  const onBoard = place(game, mainTroops[0], 1, 0, sturdy);
+  for (let i = 0; i < 20; i++) {
+    onBoard.hp = 50;
+    runEffects(game, [["kill", "random:o"]], plainCtx);
+    if (onBoard.hp !== 0) { bad("default location", "a random kill picked a card in hand"); break; }
+  }
+  onBoard.hp = 50;
+  runEffects(game, [["stun", "*:o"]], plainCtx);
+  if (hasAttr(game, held, "stunned")) bad("default location", "a stun without a location reached the hand");
+  runEffects(game, [["stun", "*:oh"]], plainCtx);
+  if (!hasAttr(game, held, "stunned")) bad("default location", "a stun with \"h\" didn't reach the hand");
+  runEffects(game, [["buff", "*:o", 1]], plainCtx);
+  if (held.atk !== CARDS[mainTroops[0]].atk + 1) bad("default location", "buff should still reach the hand");
+}
+
+// "bloodthirsty": one bonus attack after the fight, only if it dealt damage and has someone to attack.
+{
+  const thirsty = spd => ({ stats: { atk: 1, hp: 20, spd, attr: ["bloodthirsty"] } });
+  const once = "atk fast, def slow, atk damage, def damage, atk hurt, def hurt, atk fast, def slow, atk damage, def hurt";
+  expectLog("bloodthirsty", duelLog(thirsty(7), lives(2)), once);
+
+  const s = setupDuel(thirsty(7), lives(2));
+  setAttr(s.game, s.atkTroop, "stunned");
+  endPhase(s.game); endPhase(s.game); endPhase(s.game);
+  if (s.defTroop.hp !== 20) bad("bloodthirsty", "a stunned troop that dealt no damage attacked anyway");
+
+  const game = freshGame();
+  const A = game.attacker;
+  place(game, mainTroops[0], A, 0, { atk: 3, attr: ["bloodthirsty"] });
+  const crystalBefore = game.players[1 - A].hp;
+  endPhase(game); endPhase(game); endPhase(game);
+  if (game.players[1 - A].hp !== crystalBefore - 3) bad("bloodthirsty", "a crystal got a bloodthirsty attack");
 }
 
 // ---- the result ---------------------------------------------------------------

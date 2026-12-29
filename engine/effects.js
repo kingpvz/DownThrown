@@ -2,7 +2,8 @@
 // Runs effects written as [["draw"], ["buff", "self", 1, 1, 1], ...].
 // Each effect is [name, ...args]. Nested effects are run first and their
 // result is passed in as an argument. "?" means "the result of the previous
-// step" inside an "alter".
+// step" inside an "alter". As a target, "=" means "the same target(s) as the
+// previous effect of this ability".
 //
 // This file also holds the combat primitives (exchange, strikeCrystal, bonusAttack).
 // They live here on purpose: combat runs effects, and the "attack" effect runs combat, so the
@@ -16,6 +17,7 @@ import { carrier, setAttr, removeAttr, hasAttr, attrWouldChange } from "./attrib
 import { refreshAreaEffects, stripAreaEffects } from "./areas.js";
 
 export const PREV = "?";
+export const SAME = "=";
 
 // ["heal", target, -1] restores the target to full health.
 export const FULL_HEAL = -1;
@@ -43,10 +45,11 @@ export function checkWinner(state) {
 
 export function runEffects(state, effects, ctx) {
     state.depth = (state.depth ?? 0) + 1;
+    const run = { ...ctx, memo: {} };       // memo remembers the last targets, for "="
     try {
         if (state.depth > MAX_DEPTH) throw new Error("effects are nested too deep (an event that keeps triggering itself?)");
         for (const node of effects ?? []) {
-            evaluate(state, node, ctx);
+            evaluate(state, node, run);
             refreshAreaEffects(state);          // area effects keep applying to whatever just changed
         }
     } finally {
@@ -121,6 +124,11 @@ export function troopEvent(state, troop, name, target) {
     runEffects(state, state.cards[troop.cardId].event?.[name], { owner: troop.owner, self: troop, lane: troop.lane, target });
 }
 
+// While a lane is fighting, state.dealers collects the troops that dealt damage (for "bloodthirsty").
+function noteDamage(state, source, dealt) {
+    if (dealt > 0 && source?.type === 0) state.dealers?.add(source.id);
+}
+
 // After damage went through (dealt > 0): the source's "damage" event (target = whatever it
 // damaged) and the victim's "hurt" event (target = whatever hurt it). Troops and areas have
 // "damage", only troops have "hurt"; a trick or a crystal just takes part. These events run even
@@ -162,6 +170,7 @@ export function strikeCrystal(state, troop, lane) {
     const def = 1 - troop.owner;
     const crystal = { crystal: def };
     const { dealt } = dealDamage(state, crystal, troop.atk, troop);
+    noteDamage(state, troop, dealt);
     log(state, `lane ${lane}: player ${def}'s crystal takes ${dealt}`);
     checkWinner(state);
     damageEvents(state, troop, crystal, dealt);
@@ -205,6 +214,8 @@ export function exchange(state, lane, a, d, { counter = true } = {}) {
     const strikes = troop => !skipping.includes(troop) && (counter || troop === a);
     const fDealt = strikes(f) ? dealDamage(state, s, f.atk, f).dealt : 0;
     const sDealt = strikes(s) ? dealDamage(state, f, s.atk, s).dealt : 0;
+    noteDamage(state, f, fDealt);
+    noteDamage(state, s, sDealt);
 
     // victim -> the troop that killed it. A strike that left the victim at 0 hp is the killer's;
     // so is a kill made by one of the killer's own events (the victim was alive before it ran).
@@ -249,7 +260,7 @@ export function bonusAttack(state, troop) {
     return true;
 }
 
-// ctx = { owner: playerIndex, self: theCardInstance, lane: laneIndex, target, prev }
+// ctx = { owner: playerIndex, self: theCardInstance, lane: laneIndex, target, prev, memo }
 // target is a troop instance, { crystal: playerIndex }, or for a trick that targets a lane
 // { lane: laneIndex, owner: playerIndex or null }
 function evaluate(state, node, ctx) {
@@ -273,6 +284,11 @@ function evaluate(state, node, ctx) {
     return fn(state, ctx, ...resolved);
 }
 
+// The body of a "repeat" is one effect (["kill", "random:o"] or "draw") or a list of
+// effects ([["buff", ...], ["attribute", ...]]). A list is told apart by its first item
+// being an array, so inside a list every effect must be written as an array.
+export const repeatBody = body => (Array.isArray(body) && Array.isArray(body[0]) ? body : [body]);
+
 // Effects that need their arguments un-run, so they decide the order themselves.
 const SPECIAL = {
     // ["alter", producer, follow-up, ...]: run the producer, then each follow-up with "?" = its result
@@ -280,6 +296,20 @@ const SPECIAL = {
         const [producer, ...rest] = nodes;
         const result = evaluate(state, producer, ctx);
         for (const node of rest) evaluate(state, node, { ...ctx, prev: result });
+        return result;
+    },
+
+    // ["repeat", times, effect or list of effects]: runs it that many times. Every repetition
+    // picks its random targets again. Returns the result of the last effect run.
+    repeat(state, [times, body], ctx) {
+        if (!Number.isInteger(times) || times < 0) throw new Error(`repeat: the amount must be a whole number of 0 or more, got ${times}`);
+        let result = [];
+        for (let i = 0; i < times; i++) {
+            for (const node of repeatBody(body)) {
+                result = evaluate(state, node, ctx);
+                refreshAreaEffects(state);
+            }
+        }
         return result;
     },
 };
@@ -344,6 +374,10 @@ export function laneProblems(card) {
     const visit = (node, inAct) => {
         if (!Array.isArray(node)) return;
         const [name, ...args] = node;
+        if (name === "repeat") {
+            for (const inner of repeatBody(args[1])) visit(inner, inAct);
+            return;
+        }
         if (name === "spawn") {
             const where = args[1] ?? "*:s";
             if (where === "target") {
@@ -417,6 +451,7 @@ const EFFECTS = {
             enterBoard(state, inst, lane);
             made.push(inst);
         }
+        ctx.memo.targets = made;            // "=" after a transform means the new troop(s)
         return made.length === 1 ? made[0] : made;
     },
 
@@ -437,10 +472,11 @@ const EFFECTS = {
     // by dealDamage; the card dealing it (ctx.self) is the source, so its own attributes count.
     // Then the source's "damage" event and the victim's "hurt" event run.
     dmg(state, ctx, target, amount) {
-        const targets = resolveTargets(state, target, ctx).filter(t => hittable(state, t));
+        const targets = resolveTargets(state, target, ctx, false, "p").filter(t => hittable(state, t));
         // Everyone takes the damage first, and only then do events run. A troop this kills is
         // already dead when the others' events run, so those can't buff it back to life.
         const results = targets.map(t => dealDamage(state, t, amount, ctx.self));
+        results.forEach(r => noteDamage(state, ctx.self, r.dealt));
         targets.forEach(t => creditKill(ctx, t));
         checkWinner(state);                 // after ALL targets: hitting both crystals at once goes to the attacker
         targets.forEach((t, i) => damageEvents(state, ctx.self, t, results[i].dealt));
@@ -452,7 +488,7 @@ const EFFECTS = {
     // the cleanup removes it like any other death: discard pile, "death" event, and the killer's
     // "destroy" event if the killer is a troop or an area. Cards in hand and crystals are not affected.
     kill(state, ctx, target) {
-        const troops = resolveTargets(state, target, ctx).filter(t => isOnBoard(state, t));
+        const troops = resolveTargets(state, target, ctx, false, "p").filter(t => isOnBoard(state, t));
         for (const t of troops) {
             t.hp = 0;
             creditKill(ctx, t);
@@ -474,7 +510,7 @@ const EFFECTS = {
     // troop in hand is still stunned when it's played). Crystals can't be stunned. Stunning a troop
     // that is already stunned does nothing: it is not stacked.
     stun(state, ctx, target) {
-        const troops = resolveTargets(state, target, ctx).filter(t => t.type === 0);
+        const troops = resolveTargets(state, target, ctx, false, "p").filter(t => t.type === 0);
         for (const t of troops) setAttr(state, t, "stunned");
         return troops;
     },
@@ -482,7 +518,7 @@ const EFFECTS = {
     // ["heal", target, amount]: a troop on the board or a crystal; never above max health.
     // An amount of FULL_HEAL (-1) restores full health.
     heal(state, ctx, target, amount) {
-        const targets = resolveTargets(state, target, ctx).filter(t => hittable(state, t));
+        const targets = resolveTargets(state, target, ctx, false, "p").filter(t => hittable(state, t));
         const healed = (hp, max) => (amount === FULL_HEAL ? max : Math.min(max, hp + amount));
         for (const t of targets) {
             if (t.crystal !== undefined) {
@@ -511,7 +547,7 @@ const EFFECTS = {
     // A stunned troop's first bonus attack only wakes it up; the ones after it are normal.
     attack(state, ctx, target, amount = 1) {
         if (!Number.isInteger(amount) || amount < 0) throw new Error(`attack: the amount must be a whole number of 0 or more, got ${amount}`);
-        const troops = resolveTargets(state, target, ctx).filter(t => isOnBoard(state, t));
+        const troops = resolveTargets(state, target, ctx, false, "p").filter(t => isOnBoard(state, t));
         for (const t of troops) {
             for (let i = 0; i < amount; i++) {
                 if (!bonusAttack(state, t)) break;
@@ -543,28 +579,32 @@ const USEFUL = {
     tf: (state, ctx, target, spec = "*") =>
         resolveTargets(state, target, ctx, true).some(t => isOnBoard(state, t)) && candidates(state, spec, entry => entry.type === 0).length > 0,
     buff: (state, ctx, target, atk = 0, spd = 0, hp = 0) =>
-        (atk !== 0 || spd !== 0 || hp !== 0) && resolveTargets(state, target, ctx, true).some(t => t.type === 0),
-    dmg: (state, ctx, target, amount) => amount > 0 && resolveTargets(state, target, ctx, true).some(t => hittable(state, t)),
-    kill: (state, ctx, target) => resolveTargets(state, target, ctx, true).some(t => isOnBoard(state, t)),
+        resolveTargets(state, target, ctx, true).some(t => t.type === 0) && (atk !== 0 || spd !== 0 || hp !== 0),
+    dmg: (state, ctx, target, amount) => resolveTargets(state, target, ctx, true, "p").some(t => hittable(state, t)) && amount > 0,
+    kill: (state, ctx, target) => resolveTargets(state, target, ctx, true, "p").some(t => isOnBoard(state, t)),
     attribute: (state, ctx, target, attr, how = "max") =>
         resolveTargets(state, target, ctx, true).filter(t => t.crystal !== undefined || t.type === 0)
             .some(t => attrWouldChange(state, carrier(state, t), attr, how)),
     // only a troop that isn't stunned yet can be stunned
     stun: (state, ctx, target) =>
-        resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t => attrWouldChange(state, t, "stunned")),
-    heal: (state, ctx, target, amount) => (amount > 0 || amount === FULL_HEAL) && resolveTargets(state, target, ctx, true).some(t =>
-        t.crystal !== undefined ? state.players[t.crystal].hp < START_HP : isOnBoard(state, t) && t.hp < t.maxHp),
-    powerup: (state, ctx, target) => resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t =>
-        (state.cards[t.cardId].power ?? []).some(node => isUseful(state, node, { owner: t.owner, self: t, lane: t.lane }))),
+        resolveTargets(state, target, ctx, true, "p").filter(t => t.type === 0).some(t => attrWouldChange(state, t, "stunned")),
+    heal: (state, ctx, target, amount) => resolveTargets(state, target, ctx, true, "p").some(t =>
+        t.crystal !== undefined ? state.players[t.crystal].hp < START_HP : isOnBoard(state, t) && t.hp < t.maxHp)
+        && (amount > 0 || amount === FULL_HEAL),
+    powerup: (state, ctx, target) => resolveTargets(state, target, ctx, true).filter(t => t.type === 0).some(t => {
+        const inner = { owner: t.owner, self: t, lane: t.lane, memo: {} };
+        return (state.cards[t.cardId].power ?? []).some(node => isUseful(state, node, inner));
+    }),
     // a bonus attack always does something (it hits a troop or the crystal) as long as a troop on the board can make it
     attack: (state, ctx, target, amount = 1) =>
-        amount > 0 && resolveTargets(state, target, ctx, true).some(t => isOnBoard(state, t) && t.hp > 0),
+        resolveTargets(state, target, ctx, true, "p").some(t => isOnBoard(state, t) && t.hp > 0) && amount > 0,
 };
 
 function isUseful(state, node, ctx) {
     if (typeof node === "string") node = [node];
     const [name, ...args] = node;
     if (name === "alter") return isUseful(state, args[0], ctx);          // the follow-ups just modify the first step's result
+    if (name === "repeat") return args[0] > 0 && repeatBody(args[1]).some(inner => isUseful(state, inner, ctx));
     const check = USEFUL[name];
     if (!check) return true;                                              // an effect with no check: assume it does something
     if (args.some(a => Array.isArray(a) || a === PREV)) return true;     // depends on an earlier step: can't tell
@@ -574,7 +614,8 @@ function isUseful(state, node, ctx) {
 // true if at least one of the effects would change something. No effects at all: nothing to judge, so true.
 export function wouldDoSomething(state, effects, ctx) {
     if (!effects || effects.length === 0) return true;
-    return effects.some(node => isUseful(state, node, ctx));
+    const run = { ...ctx, memo: {} };
+    return effects.some(node => isUseful(state, node, run));
 }
 
 // ---- targets and filters --------------------------------------------------
@@ -584,6 +625,8 @@ export function wouldDoSomething(state, effects, ctx) {
 // "crystal:s"        -> key "crystal", value "s"     (whose crystal: s, o or a)
 // Flags are two letters. First = whose: a = all, s = self, o = opponent.
 // Second = where: a = all, p = on board, h = in hand, e = here (the current lane).
+// If the second flag is left out it means "a", except for the effects that only make sense on the
+// board (dmg, kill, heal, stun, attack), where it means "p". Writing a flag always wins.
 function parseSpec(spec) {
     const parts = spec.split(":");
     if (parts[0] === "*" || parts[0] === "random") return { key: parts[0], value: null, flags: parts[1] ?? "" };
@@ -621,9 +664,21 @@ function pickWeighted(pool, rng) {
     return pool[pool.length - 1].id;
 }
 
+// Turns a target spec into the list of targets, and remembers it for a following "=".
 // dry = true: just for "would this do anything?" checks. "random" then returns every candidate
 // instead of picking one, so the game's random numbers are left alone.
-function resolveTargets(state, spec, ctx, dry = false) {
+function resolveTargets(state, spec, ctx, dry = false, where = "a") {
+    if (spec === SAME) {
+        const last = ctx.memo?.targets;
+        if (!last && !dry) throw new Error(`"=" used before any effect had a target`);
+        return (last ?? []).filter(alive);          // whoever died in the meantime is skipped
+    }
+    const found = findTargets(state, spec, ctx, dry, where);
+    if (ctx.memo) ctx.memo.targets = found;
+    return found;
+}
+
+function findTargets(state, spec, ctx, dry, defaultWhere) {
     if (typeof spec !== "string") return [].concat(spec ?? []).filter(Boolean).filter(alive);   // from "?"
     if (spec === "self" || spec === "this") return [ctx.self].filter(alive);
     if (spec === "target") {
@@ -641,7 +696,7 @@ function resolveTargets(state, spec, ctx, dry = false) {
             .map(p => ({ crystal: p }));
     }
 
-    const who = flags[0] ?? "a", where = flags[1] ?? "a";
+    const who = flags[0] ?? "a", where = flags[1] ?? defaultWhere;
     if (!"aso".includes(who) || !"aphe".includes(where)) {
         throw new Error(`Bad target flags "${flags}" in "${spec}" (first: a/s/o, second: a/p/h/e)`);
     }
