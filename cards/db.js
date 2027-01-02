@@ -75,6 +75,14 @@ export const card = {
         event: {destroy: [["heal", "this", -1]], fast: [["kill", "target"]]}, //when destroys: heal to full; when faster: kills the attacked troop
         power: [["repeat", 2, ["kill", "random:o"]]] //kill 2 random opponent's troops
     },
+    wizard: {
+        cost: 5, rare: 3, class: 'magic human', type: 0,
+        atk: 3, spd: 2, hp: 6, eq: 1, aura: '', attr: ["splash"],
+        const: [["buff", "*:sp", 0, 3]], //while this troop is on the board, all your troops in play have +3spd
+        listen: [["play", "troop:s", ["buff", "target", 1, 1]]], //listens for when you play a troop, that troop gets +1atk +1spd when played
+        event: { fast: [["buff", "this", -1, 0, 2], ["buff", "*:sp", 1]], slow: [["buff", "this", 0, 3]] }, //all troops except this one get +1atk when faster, while this only gets +2hp; when slower, this gets +3spd
+        power: [["buff", "*:sa", 0, 10, 0]] //all your troops in play and in hand get +10 speed
+    },
 
     // TRICKS
     drawer: {
